@@ -1,0 +1,41 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.installed.cfg
+*.egg
+.pytest_cache/
+
+# Datasets, epigenetic features, outputs, checkpoints, and logs
+data/
+dataset/
+epigenetic_features/
+outputs/
+checkpoints/
+logs/
+*.log
+
+# Model weights, arrays, genomic sequences, and archives
+*.pt
+*.pth
+*.ckpt
+*.npy
+*.npz
+*.fasta
+*.fa
+*.zip
+*.tar.gz
+
+# Credentials, API tokens, and environment files
+api_kaggle/
+.env
+*.key
+token.json
+
+# IDE, OS, and tooling artifacts
+.idea/
+.vscode/
+.cadence/
+.DS_Store
+Thumbs.db
