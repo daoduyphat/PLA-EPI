@@ -4,7 +4,7 @@ EPINTLM Model DEC-5.2: LegNeXt-DEC5.2 (Proposal Rank 2: Epi-CrossGate Readout)
 Architecture Specification & Innovations:
 1. Base DEC-5 / DEC-5.1 Foundation (100% Retained):
    - Vocabulary-Fused D-LoRA Foundation Adapters (Rank 8, Alpha 16) on frozen Nucleotide Transformer embeddings.
-   - InceptionWideStem1D_M5 with multi-scale kernels [7, 15, 31], DualPoolingSE1D, and DropPath1D.
+   - InceptionWideStem1D_M5 with multi-scale kernels [7, 15, 31], DualPoolingSE1D, and DropPath.
    - BalancedEpigenomicEncoder with Pre-Norm residual self-attention and separate pool LayerNorms.
    - Full-Rank-16 Bilinear Attention Network (BAN) Core associative pooling.
    - InceptionNeXt2DBlock (48 dynamic contact channels) with GeMPool2d(p=3.0) and TopKContactGeometryEncoder2D.
@@ -43,9 +43,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-# ---------------------------------------------------------------------------
 # Pretrained Foundation Embedding Loader
-# ---------------------------------------------------------------------------
 def _find_embedding_path() -> str:
     candidates = [
         "nucleotide_transformer_6_kmer_embedding.npy",
@@ -83,9 +81,7 @@ def _register_contiguous_conv2d_grad_hooks(module: nn.Module) -> None:
                 m.weight._has_contig_hook = True
 
 
-# ---------------------------------------------------------------------------
 # Innovation 1: Decomposed Low-Rank Adaptation (D-LoRA) for DNA Embeddings
-# ---------------------------------------------------------------------------
 class DLoRAAdapter(nn.Module):
     """
     Decomposed Low-Rank Adaptation (D-LoRA) for Pretrained Foundation Embeddings:
@@ -135,9 +131,7 @@ class DLoRAAdapter(nn.Module):
         return F.embedding(input_ids, base_weight + delta_w)
 
 
-# ---------------------------------------------------------------------------
 # Biological Reverse-Complement Engine (D-3 Innovation)
-# ---------------------------------------------------------------------------
 class ReverseComplementEngine(nn.Module):
     """
     Biological Reverse-Complement (RC) Engine for 6-mer Nucleotide Transformer sequences.
@@ -174,9 +168,7 @@ class ReverseComplementEngine(nn.Module):
         return self.reverse_complement(seq_tensor)
 
 
-# ---------------------------------------------------------------------------
 # Loss Functions — BCELossSafe & SmoothAsymmetricHardNegRankingLossDEC5_2
-# ---------------------------------------------------------------------------
 class BCELossSafe(nn.Module):
     """Numerically safe Binary Cross Entropy for AMP FP16."""
     def forward(self, preds: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
@@ -297,9 +289,7 @@ class SmoothAsymmetricHardNegRankingLossDEC5_2(nn.Module):
 SmoothAsymmetricHardNegRankingLoss = SmoothAsymmetricHardNegRankingLossDEC5_2
 
 
-# ---------------------------------------------------------------------------
 # Attention, Stochastic Depth & Dual-Pooling SE Components (1D & 2D)
-# ---------------------------------------------------------------------------
 class ImprovedAttention(nn.Module):
     """Multi-Head Attention with pre-LayerNorm and Dropout."""
     def __init__(self, embed_dim: int = 64, num_heads: int = 8, dropout: float = 0.05):
@@ -320,25 +310,8 @@ class ImprovedAttention(nn.Module):
         return self.dropout(attn_out), attn_weights
 
 
-class DropPath1D(nn.Module):
-    """Stochastic Depth (DropPath) regularization per sample for 1D tensors (B, C, L)."""
-    def __init__(self, drop_prob: float = 0.10):
-        super().__init__()
-        self.drop_prob = float(drop_prob)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.drop_prob == 0.0 or not self.training:
-            return x
-        keep_prob = 1.0 - self.drop_prob
-        shape = (x.shape[0],) + (1,) * (x.ndim - 1)
-        random_tensor = x.new_empty(shape).bernoulli_(keep_prob)
-        if keep_prob > 0.0:
-            random_tensor.div_(keep_prob)
-        return x * random_tensor
-
-
-class DropPath2D(nn.Module):
-    """Stochastic Depth (DropPath) regularization per sample for 2D tensors (B, C, H, W)."""
+class DropPath(nn.Module):
+    """Stochastic Depth (DropPath) regularization per sample for N-D tensors (B, ...)."""
     def __init__(self, drop_prob: float = 0.10):
         super().__init__()
         self.drop_prob = float(drop_prob)
@@ -408,9 +381,7 @@ class DualPoolingSE2D(nn.Module):
         return x * gate
 
 
-# ---------------------------------------------------------------------------
 # 64-D Multi-Scale Token Mixer: InceptionDWConv1d
-# ---------------------------------------------------------------------------
 class InceptionDWConv1d(nn.Module):
     """
     64-D Multi-Scale Token Mixer (InceptionNeXt-1D).
@@ -446,9 +417,7 @@ class InceptionDWConv1d(nn.Module):
         )
 
 
-# ---------------------------------------------------------------------------
 # Stem: InceptionWideStem1D with Dual-Pooling SE (M-5 Innovation)
-# ---------------------------------------------------------------------------
 class InceptionWideStem1D_M5(nn.Module):
     """
     Multi-Scale Stem for Pretrained DNA Foundation Embeddings (M-5).
@@ -509,7 +478,7 @@ class InceptionWideStem1D_M5(nn.Module):
             nn.BatchNorm1d(embed_dim),
         )
         self.layer_scale = nn.Parameter(torch.ones(1, embed_dim, 1) * 0.5)
-        self.drop_path = DropPath1D(drop_prob=drop_path)
+        self.drop_path = DropPath(drop_prob=drop_path)
 
         # Stage 4: Pooling and Normalization
         self.maxpool = nn.MaxPool1d(kernel_size=20, stride=20)
@@ -588,9 +557,7 @@ class InceptionWideStem1D_M5(nn.Module):
         return self.dropout(self.bn_out(pooled))
 
 
-# ---------------------------------------------------------------------------
 # DEC-5 (A): BalancedEpigenomicEncoder (Single Unified Class)
-# ---------------------------------------------------------------------------
 class BalancedEpigenomicEncoder(nn.Module):
     """
     DEC-5 Balanced Epigenomic Encoder:
@@ -692,9 +659,7 @@ class BalancedEpigenomicEncoder(nn.Module):
         return gene_token, e_ref, p_ref, (w_en, w_pr)
 
 
-# ---------------------------------------------------------------------------
 # Bilinear Attention Core Engine (BAN from LegNeXt-D23)
-# ---------------------------------------------------------------------------
 class BilinearAttentionCore(nn.Module):
     """
     Low-Rank Bilinear Attention Network (BAN) Core Engine.
@@ -744,9 +709,7 @@ class BilinearAttentionCore(nn.Module):
         return f_ban, w_ban
 
 
-# ---------------------------------------------------------------------------
 # Generalized Mean Pooling (GeM) 2D
-# ---------------------------------------------------------------------------
 class GeMPool2d(nn.Module):
     """
     Generalized Mean Pooling (GeM) 2D:
@@ -764,15 +727,13 @@ class GeMPool2d(nn.Module):
         return pooled.clamp(min=self.eps).pow(1.0 / p).to(x.dtype)
 
 
-# ---------------------------------------------------------------------------
 # InceptionNeXt 2D Multi-Scale Contact Interaction Block (Fix 1D: momentum=0.05)
-# ---------------------------------------------------------------------------
 class InceptionNeXt2DBlock(nn.Module):
     """
     Multi-Scale 2D InceptionNeXt Interaction Block (DEC-4):
     - Splits 48-channel 2D interaction tensor into 3 banks of 16 channels (3x3, 5x5, 7x7).
     - Uses BatchNorm2d(momentum=0.05) on all BatchNorm2d layers for smooth running stats.
-    - Inverted Bottleneck expansion (48 -> 96 -> 48) with DualPoolingSE2D, LayerScale, and DropPath2D.
+    - Inverted Bottleneck expansion (48 -> 96 -> 48) with DualPoolingSE2D, LayerScale, and DropPath.
     """
     def __init__(self, in_channels: int = 48, expansion: int = 2, drop_path: float = 0.10):
         super().__init__()
@@ -797,7 +758,7 @@ class InceptionNeXt2DBlock(nn.Module):
             nn.BatchNorm2d(in_channels, momentum=0.05, track_running_stats=True),
         )
         self.layer_scale = nn.Parameter(torch.ones(1, in_channels, 1, 1) * 0.5)
-        self.drop_path = DropPath2D(drop_prob=drop_path)
+        self.drop_path = DropPath(drop_prob=drop_path)
         _register_contiguous_conv2d_grad_hooks(self)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -823,9 +784,7 @@ class InceptionNeXt2DBlock(nn.Module):
 Inception2DContactExtractor = InceptionNeXt2DBlock
 
 
-# ---------------------------------------------------------------------------
 # Top-K Contact Peak Geometry (Log-RBF + Energy Gate) & BoundedEnergyGatedFusion
-# ---------------------------------------------------------------------------
 class TopKContactGeometryEncoder2D(nn.Module):
     """
     2D Spatial Contact Peak Geometry Encoder (DEC-4 — Fix 1B):
@@ -966,9 +925,7 @@ class BoundedEnergyGatedFusion(nn.Module):
         return z_contact
 
 
-# ---------------------------------------------------------------------------
 # Proposal Rank 2: EpiCrossGate (Lightweight Epigenetic Cross-Attention)
-# ---------------------------------------------------------------------------
 class EpiCrossGate(nn.Module):
     """
     Epi-CrossGate: Lightweight Epigenetic Cross-Attention Gating (Proposal Rank 2)
@@ -1015,9 +972,7 @@ class EpiCrossGate(nn.Module):
         return z_epi_cross, w_attn
 
 
-# ---------------------------------------------------------------------------
 # Residual SwiGLU MLP Block
-# ---------------------------------------------------------------------------
 class SwiGLUBlock(nn.Module):
     """
     Residual SwiGLU MLP Block:
@@ -1054,9 +1009,7 @@ class SwiGLUBlock(nn.Module):
         return self.res_proj(h if self.res_from_norm else x) + out
 
 
-# ---------------------------------------------------------------------------
 # Hybrid BAN-Guided 2D ContactNeXt Readout Head (DEC-5.2)
-# ---------------------------------------------------------------------------
 class HybridBANContactNeXtReadoutHead(nn.Module):
     """
     Hybrid BAN-Guided 2D ContactNeXt Readout Head (DEC-5.2):
@@ -1250,9 +1203,7 @@ CrossModalReadoutHead = HybridBANContactNeXtReadoutHead
 MSContactNeXtReadoutHead = HybridBANContactNeXtReadoutHead
 
 
-# ---------------------------------------------------------------------------
 # Unified Architecture: LegNeXt-DEC5.2
-# ---------------------------------------------------------------------------
 class LegNeXt_DEC5_2(nn.Module):
     """
     Model DEC-5.2: LegNeXt-DEC5.2 (Epi-CrossGate Readout + SmoothAsymmetricHardNegRankingLossDEC5_2)
@@ -1487,14 +1438,6 @@ class LegNeXt_DEC5_2(nn.Module):
                 return probs, attn_dict
             else:
                 return self.forward_single(enhancer_ids, promoter_ids, gene_data)
-
-
-# Aliases for model registry & research continuity
-LegNeXtDEC5_2 = LegNeXt_DEC5_2
-LegNeXt_Dec5_2 = LegNeXt_DEC5_2
-LegNeXtDec5_2 = LegNeXt_DEC5_2
-ModelDEC5_2 = LegNeXt_DEC5_2
-EPIModel = LegNeXt_DEC5_2
 
 
 def build_legnext_dec5_2(**kwargs) -> LegNeXt_DEC5_2:
