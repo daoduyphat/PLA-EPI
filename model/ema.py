@@ -74,9 +74,12 @@ class ModelEMA:
             else:
                 ema_p.copy_(m_p.data)
 
-        # Update model buffers directly (e.g. BatchNorm running_mean, running_var, num_batches_tracked)
+        # Smooth floating-point buffers (e.g. BatchNorm running_mean, running_var); copy integer buffers directly
         for ema_b, m_b in zip(self.ema_model.buffers(), raw_m.buffers()):
-            ema_b.copy_(m_b.data.to(device=ema_b.device, dtype=ema_b.dtype))
+            if ema_b.dtype.is_floating_point:
+                ema_b.mul_(d).add_(m_b.data.to(device=ema_b.device, dtype=ema_b.dtype), alpha=1.0 - d)
+            else:
+                ema_b.copy_(m_b.data.to(device=ema_b.device, dtype=ema_b.dtype))
 
     def state_dict(self) -> Dict[str, Any]:
         """Serialize EMA state."""

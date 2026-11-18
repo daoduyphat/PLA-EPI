@@ -20,16 +20,18 @@ def _find_embedding_path():
             return p
     return 'nucleotide_transformer_6_kmer_embedding.npy'
 
-_emb_path = _find_embedding_path()
-if os.path.exists(_emb_path):
-    embedding_matrix = torch.tensor(np.load(_emb_path), dtype=torch.float32)
-    if embedding_matrix.size(0) == 4096:
-        null_pad = torch.zeros(1, embedding_matrix.size(1), dtype=embedding_matrix.dtype)
-        embedding_matrix = torch.cat([embedding_matrix, null_pad], dim=0)
-    print(f"Loaded embedding from {_emb_path}: shape {embedding_matrix.shape}")
-else:
-    embedding_matrix = torch.empty(4097, 1280, dtype=torch.float32)
-    nn.init.xavier_uniform_(embedding_matrix)
+def _load_embedding_matrix():
+    emb_path = _find_embedding_path()
+    if not os.path.exists(emb_path):
+        raise FileNotFoundError(
+            f"Could not find '{emb_path}' required to initialize EPINTLM."
+        )
+    matrix = torch.tensor(np.load(emb_path), dtype=torch.float32)
+    if matrix.size(0) == 4096:
+        null_pad = torch.zeros(1, matrix.size(1), dtype=matrix.dtype)
+        matrix = torch.cat([matrix, null_pad], dim=0)
+    print(f"Loaded embedding from {emb_path}: shape {matrix.shape}")
+    return matrix
 
 
 class ImprovedAttention(nn.Module):
@@ -61,19 +63,17 @@ class BCELossSafe(nn.Module):
         return nn.functional.binary_cross_entropy(p, y)
 
 
-class EPIModel(nn.Module):
+class EPINTLM(nn.Module):
     def __init__(self):
-        super(EPIModel, self).__init__()
+        super().__init__()
 
         #embedding
+        embedding_matrix = _load_embedding_matrix()
         self.embedding_en = nn.Embedding(4097, 1280)
         self.embedding_pr = nn.Embedding(4097, 1280)
 
         self.embedding_en.weight = nn.Parameter(embedding_matrix, requires_grad = False)
         self.embedding_pr.weight = nn.Parameter(embedding_matrix, requires_grad = False)
-
-        # self.embedding_en.weight.requires_grad = False
-        # self.embedding_pr.requires_grad = False
 
         
         self.enhancer_sequential = nn.Sequential(nn.Conv1d(in_channels=1280, out_channels=64, kernel_size=40),
@@ -186,4 +186,8 @@ class EPIModel(nn.Module):
             if emb_key in renamed and renamed[emb_key].size(0) == 4096 and self.embedding_en.weight.size(0) == 4097:
                 pad = torch.zeros(1, 1280, dtype=renamed[emb_key].dtype, device=renamed[emb_key].device)
                 renamed[emb_key] = torch.cat([renamed[emb_key], pad], dim=0)
-        return super().load_state_dict(renamed, strict=strict)
+        return super().load_state_dict(renamed, strict=strict)
+
+
+EPIModel = EPINTLM
+

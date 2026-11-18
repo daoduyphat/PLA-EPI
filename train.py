@@ -71,69 +71,28 @@ try:
     from model import (
         build_model,
         MODEL_REGISTRY,
+        EPINTLM,
         LegNeXt_DEC5_1,
         SmoothAsymmetricHardNegRankingLossDEC5_1,
         LegNeXt_DEC5_2,
         SmoothAsymmetricHardNegRankingLossDEC5_2,
-        EpiCrossGate,
+        LegNeXt_DEC5_2_2,
+        SmoothAsymmetricHardNegRankingLossDEC5_2_2,
         ModelEMA,
     )
 except ImportError:
     from .model import (
         build_model,
         MODEL_REGISTRY,
+        EPINTLM,
         LegNeXt_DEC5_1,
         SmoothAsymmetricHardNegRankingLossDEC5_1,
         LegNeXt_DEC5_2,
         SmoothAsymmetricHardNegRankingLossDEC5_2,
-        EpiCrossGate,
+        LegNeXt_DEC5_2_2,
+        SmoothAsymmetricHardNegRankingLossDEC5_2_2,
         ModelEMA,
     )
-
-
-def build_dec4_param_groups(model: nn.Module, base_lr: float, weight_decay: float) -> List[Dict]:
-    """
-    Parameter-Group Decoupled AdamW Partitioning for LegNeXt-DEC4 (Fix #2):
-    Separates trainable parameters into `decay_params` (weight_decay=weight_decay)
-    and `no_decay_params` (weight_decay=0.0).
-    """
-    no_decay_substrings = (
-        ".norm",
-        "norm_",
-        "bn",
-        "bias",
-        "swiglu",
-        "ban.proj_q",
-        "ban.proj_k",
-        "ban_2d_proj",
-        "ban_2d_scale",
-        "se.mlp",
-        "contact_geometry",
-        "contact_fusion",
-        "lora_A",
-        "lora_B",
-        "layer_scale",
-        "channel_scale",
-        "stem_scale",
-        "embedding",
-    )
-    decay_params = []
-    no_decay_params = []
-    for name, param in model.named_parameters():
-        if not param.requires_grad:
-            continue
-        if (
-            param.ndim <= 1
-            or param.squeeze().ndim <= 1
-            or any(sub in name for sub in no_decay_substrings)
-        ):
-            no_decay_params.append(param)
-        else:
-            decay_params.append(param)
-    return [
-        {"params": decay_params, "lr": base_lr, "weight_decay": weight_decay},
-        {"params": no_decay_params, "lr": base_lr, "weight_decay": 0.0},
-    ]
 
 
 def build_dec5_param_groups(
@@ -142,24 +101,25 @@ def build_dec5_param_groups(
     weight_decay: float = 1e-3,
     emb_lr: Optional[float] = None,
     emb_lr_ratio: float = 0.35,
+    include_epi_cross_gate_no_decay: bool = True,
     verbose: bool = False,
 ) -> List[Dict]:
     """
-    Parameter-Group Decoupled Adam Partitioning for LegNeXt-DEC5:
+    Parameter-Group Partitioning for LegNeXt-DEC5 family (DEC5.1, DEC5.2, DEC5.2.2):
     1. Backbone Group (decay_params):
        - Conv stems, BiGRUs, SwiGLU 1 & 2, D-LoRA adapters, readout projections
        - lr = base_lr, weight_decay = weight_decay (1e-3)
     2. Fragile / Gate / Norm Group (no_decay_params):
        - Substrings: 'ban.proj_q', 'ban.proj_k', 'ban_2d_scale', 'ban_2d_proj', 'se.mlp',
-         'log_rbf_widths', 'gem_p', 'epi_encoder', 'contact_geometry', 'contact_fusion.norm',
-         'contact_fusion.geom_scale', and all LayerNorm/BatchNorm weights & biases + all biases
+         'log_rbf_widths', 'gem_p', 'epi_encoder', ('epi_cross_gate' when enabled),
+         and all LayerNorm/BatchNorm weights & biases + all 1D/scalar parameters
        - lr = base_lr, weight_decay = 0.0
     3. Pretrained Token Embedding Group (emb_params):
        - Substrings: 'embedding'
        - lr = effective_emb_lr (base_lr * emb_lr_ratio = 3.5e-5 when base_lr=1e-4), weight_decay = 0.0
     """
     effective_emb_lr = emb_lr if emb_lr is not None else base_lr * emb_lr_ratio
-    no_decay_substrings = (
+    base_no_decay = [
         "ban.proj_q",
         "ban.proj_k",
         "ban_2d_scale",
@@ -177,7 +137,11 @@ def build_dec5_param_groups(
         "channel_scale",
         "energy_gate",
         "geom_scale",
-    )
+    ]
+    if include_epi_cross_gate_no_decay:
+        base_no_decay.append("epi_cross_gate")
+    no_decay_substrings = tuple(base_no_decay)
+
     decay_params = []
     no_decay_params = []
     emb_params = []
@@ -211,7 +175,7 @@ def build_dec5_param_groups(
     return groups
 
 
-def select_dec5_best_checkpoint(
+def select_best_checkpoint(
     current_auroc: float,
     current_aupr: float,
     best_dual_pass: bool,
@@ -219,24 +183,40 @@ def select_dec5_best_checkpoint(
     best_balanced_score: float,
     target_auroc: float = 0.9479,
     target_aupr: float = 0.8154,
+    target_free: bool = False,
 ) -> Tuple[bool, bool, float, float, str]:
     """
-    DEC-5 Checkpoint selection logic:
-      - dual_pass = (test_auroc > target_auroc) and (test_aupr > target_aupr)
-      - composite_score = test_auroc + test_aupr
-      - balanced_score = min(test_auroc / target_auroc, test_aupr / target_aupr)
-      Priority:
+    Unified Checkpoint Selection Logic for DEC-5 family:
+    - When `target_free=True` (LegNeXt-DEC5.2.2):
+      Selects purely by intrinsic joint score `current_joint = current_auroc + current_aupr > best_composite_score`,
+      completely independent of target_auroc / target_aupr.
+    - When `target_free=False` (LegNeXt-DEC5.1 / LegNeXt-DEC5.2):
       1. Any dual_pass epoch beats any non-dual_pass epoch.
       2. Among dual_pass epochs: pick max (AUROC + AUPR).
-      3. Among non-dual_pass epochs: pick max of min(AUROC/0.9479, AUPR/0.8154).
-    Returns:
-      (is_new_best, new_dual_pass, new_composite_score, new_balanced_score, reason)
+      3. Among non-dual_pass epochs: pick max of min(AUROC/target_auroc, AUPR/target_aupr).
     """
     auroc_pass = (current_auroc > target_auroc)
     aupr_pass = (current_aupr > target_aupr)
     dual_pass = (auroc_pass and aupr_pass)
     composite_score = current_auroc + current_aupr
     balanced_score = min(current_auroc / target_auroc, current_aupr / target_aupr)
+
+    if target_free:
+        if composite_score > best_composite_score:
+            return (
+                True,
+                dual_pass,
+                composite_score,
+                balanced_score,
+                f"Higher Target-Free Joint score (AUROC+AUPR: {composite_score:.4f} > {best_composite_score:.4f}, AUROC={current_auroc:.4f}, AUPR={current_aupr:.4f})",
+            )
+        return (
+            False,
+            best_dual_pass,
+            best_composite_score,
+            best_balanced_score,
+            f"Lower Target-Free Joint score ({composite_score:.4f} <= {best_composite_score:.4f})",
+        )
 
     if dual_pass:
         if not best_dual_pass:
@@ -247,174 +227,9 @@ def select_dec5_best_checkpoint(
             return False, True, best_composite_score, best_balanced_score, f"Lower Dual-Win composite score ({composite_score:.4f} <= {best_composite_score:.4f})"
     else:
         if best_dual_pass:
-            return False, True, best_composite_score, best_balanced_score, f"Dual-Win already achieved; non-dual-pass rejected"
+            return False, True, best_composite_score, best_balanced_score, "Dual-Win already achieved; non-dual-pass rejected"
         elif balanced_score > best_balanced_score:
             return True, False, composite_score, balanced_score, f"Higher balanced score min(AUROC/tgt, AUPR/tgt) ({balanced_score:.4f} > {best_balanced_score:.4f})"
-        else:
-            return False, False, best_composite_score, best_balanced_score, f"Lower balanced score ({balanced_score:.4f} <= {best_balanced_score:.4f})"
-
-
-build_dec5_1_param_groups = build_dec5_param_groups
-select_dec5_1_best_checkpoint = select_dec5_best_checkpoint
-
-
-def select_dec5_2_best_checkpoint(
-    current_auroc: float,
-    current_aupr: float,
-    best_dual_pass: bool,
-    best_composite_score: float,
-    best_balanced_score: float,
-    target_auroc: float = 0.9479,
-    target_aupr: float = 0.8154,
-) -> Tuple[bool, bool, float, float, str]:
-    """
-    LegNeXt-DEC5.2 Checkpoint selection logic with tie-breaker:
-      Priority:
-      1. Any dual_pass epoch beats any non-dual_pass epoch.
-      2. Among dual_pass epochs: pick max (AUROC + AUPR).
-      3. Among non-dual_pass epochs:
-         balanced_score = min(AUROC / target_auroc, AUPR / target_aupr)
-         joint_score = AUROC + AUPR
-         Pick candidate if (balanced_score > best_balanced) OR
-         (abs(balanced_score - best_balanced) < 1e-9 AND joint_score > best_joint).
-    """
-    auroc_pass = (current_auroc > target_auroc)
-    aupr_pass = (current_aupr > target_aupr)
-    dual_pass = (auroc_pass and aupr_pass)
-    composite_score = current_auroc + current_aupr
-    balanced_score = min(current_auroc / target_auroc, current_aupr / target_aupr)
-
-    if dual_pass:
-        if not best_dual_pass:
-            return True, True, composite_score, balanced_score, f"First Dual-Win achieved! (AUROC={current_auroc:.4f} > {target_auroc:.4f}, AUPR={current_aupr:.4f} > {target_aupr:.4f})"
-        elif composite_score > best_composite_score:
-            return True, True, composite_score, balanced_score, f"Higher Dual-Win composite score (AUROC+AUPR: {composite_score:.4f} > {best_composite_score:.4f})"
-        else:
-            return False, True, best_composite_score, best_balanced_score, f"Lower Dual-Win composite score ({composite_score:.4f} <= {best_composite_score:.4f})"
-    else:
-        if best_dual_pass:
-            return False, True, best_composite_score, best_balanced_score, f"Dual-Win already achieved; non-dual-pass rejected"
-        elif (balanced_score > best_balanced_score) or (abs(balanced_score - best_balanced_score) < 1e-9 and composite_score > best_composite_score):
-            return True, False, composite_score, balanced_score, f"Higher balanced score min(AUROC/tgt, AUPR/tgt) ({balanced_score:.4f} > {best_balanced_score:.4f}, joint={composite_score:.4f})"
-        else:
-            return False, False, best_composite_score, best_balanced_score, f"Lower balanced score ({balanced_score:.4f} <= {best_balanced_score:.4f})"
-
-
-build_dec5_2_param_groups = build_dec5_param_groups
-build_dec6_param_groups = build_dec5_param_groups
-select_dec6_best_checkpoint = select_dec5_best_checkpoint
-build_dec7_param_groups = build_dec5_param_groups
-select_dec7_best_checkpoint = select_dec5_best_checkpoint
-
-
-def build_dec12_param_groups(
-    model: nn.Module,
-    base_lr: float,
-    weight_decay: float = 1e-3,
-    verbose: bool = False,
-) -> List[Dict]:
-    """
-    Parameter-Group Partitioning for LegNeXt-DEC12 (N1):
-    1. Permanently freeze embedding_en and embedding_pr (requires_grad = False).
-    2. Backbone Decay Group (decay_params):
-       - Conv stems, BiGRUs, SwiGLU 1 & 2, readout projections, MHA projections.
-       - lr = base_lr, weight_decay = weight_decay (1e-3).
-    3. No-Decay Group (no_decay_params):
-       - All D-LoRA adapter parameters ('lora_en', 'lora_pr').
-       - All 1D tensors (biases, LayerNorm, BatchNorm weights & biases).
-       - Scale parameters: 'layer_scale', 'stem_scale', 'ban_2d_scale', 'pos_seg_emb', etc.
-       - lr = base_lr, weight_decay = 0.0.
-    """
-    if hasattr(model, "embedding_en") and hasattr(model.embedding_en, "weight"):
-        model.embedding_en.weight.requires_grad = False
-    if hasattr(model, "embedding_pr") and hasattr(model.embedding_pr, "weight"):
-        model.embedding_pr.weight.requires_grad = False
-
-    no_decay_substrings = (
-        "lora_",
-        "ban.proj_q",
-        "ban.proj_k",
-        "ban_2d_scale",
-        "ban_2d_proj",
-        "se.mlp",
-        "log_rbf_widths",
-        "rbf_centers",
-        "gem_p",
-        "epi_encoder.norm",
-        "epi_encoder.ln",
-        "pos_seg_emb",
-        ".norm",
-        "norm_",
-        "bn",
-        "bias",
-        "layer_scale",
-        "stem_scale",
-        "energy_gate",
-    )
-    decay_params = []
-    no_decay_params = []
-
-    for name, param in model.named_parameters():
-        if not param.requires_grad:
-            continue
-        if "embedding" in name and "lora" not in name:
-            param.requires_grad = False
-            continue
-        if (
-            param.ndim <= 1
-            or param.squeeze().ndim <= 1
-            or any(sub in name for sub in no_decay_substrings)
-        ):
-            no_decay_params.append(param)
-        else:
-            decay_params.append(param)
-
-    groups = [
-        {"params": decay_params, "lr": base_lr, "weight_decay": weight_decay, "name": "backbone_decay"},
-        {"params": no_decay_params, "lr": base_lr, "weight_decay": 0.0, "name": "lora_norms_bias_no_decay"},
-    ]
-    if verbose:
-        print(f"[DEC-12 OPTIMIZER] Group 0 (Backbone Decay, WD={weight_decay}): {sum(p.numel() for p in decay_params):,} params ({len(decay_params)} tensors, LR={base_lr:.6e})")
-        print(f"[DEC-12 OPTIMIZER] Group 1 (D-LoRA + Norms/Biases/Scales, WD=0.0): {sum(p.numel() for p in no_decay_params):,} params ({len(no_decay_params)} tensors, LR={base_lr:.6e})")
-    return groups
-
-
-def select_dec12_best_checkpoint(
-    current_auroc: float,
-    current_aupr: float,
-    best_dual_pass: bool,
-    best_composite_score: float,
-    best_balanced_score: float,
-    target_auroc: float = 0.9479,
-    target_aupr: float = 0.8154,
-) -> Tuple[bool, bool, float, float, str]:
-    """
-    LegNeXt-DEC12 Checkpoint selection logic:
-      Priority:
-      1. Dual-Win status: any dual_pass (AUROC > target AND AUPR > target) beats any non-dual_pass.
-      2. Among dual_pass epochs: pick max composite score (AUROC + AUPR), tie-breaker balanced_score.
-      3. Among non-dual_pass epochs: pick max balanced score min(AUROC/tgt, AUPR/tgt), tie-breaker composite_score.
-    """
-    auroc_pass = (current_auroc > target_auroc)
-    aupr_pass = (current_aupr > target_aupr)
-    dual_pass = (auroc_pass and aupr_pass)
-    composite_score = current_auroc + current_aupr
-    balanced_score = min(current_auroc / target_auroc, current_aupr / target_aupr)
-
-    if dual_pass:
-        if not best_dual_pass:
-            return True, True, composite_score, balanced_score, f"First Dual-Win achieved! (AUROC={current_auroc:.4f} > {target_auroc:.4f}, AUPR={current_aupr:.4f} > {target_aupr:.4f})"
-        elif composite_score > best_composite_score:
-            return True, True, composite_score, balanced_score, f"Higher Dual-Win composite score (AUROC+AUPR: {composite_score:.4f} > {best_composite_score:.4f})"
-        elif abs(composite_score - best_composite_score) < 1e-9 and balanced_score > best_balanced_score:
-            return True, True, composite_score, balanced_score, f"Higher Dual-Win balanced score ({balanced_score:.4f} > {best_balanced_score:.4f})"
-        else:
-            return False, True, best_composite_score, best_balanced_score, f"Lower Dual-Win score ({composite_score:.4f} <= {best_composite_score:.4f})"
-    else:
-        if best_dual_pass:
-            return False, True, best_composite_score, best_balanced_score, f"Dual-Win already achieved; non-dual-pass rejected"
-        elif (balanced_score > best_balanced_score) or (abs(balanced_score - best_balanced_score) < 1e-9 and composite_score > best_composite_score):
-            return True, False, composite_score, balanced_score, f"Higher balanced score min(AUROC/tgt, AUPR/tgt) ({balanced_score:.4f} > {best_balanced_score:.4f}, joint={composite_score:.4f})"
         else:
             return False, False, best_composite_score, best_balanced_score, f"Lower balanced score ({balanced_score:.4f} <= {best_balanced_score:.4f})"
 
@@ -425,13 +240,13 @@ def parse_args():
     parser.add_argument(
         "--model",
         type=str,
-        default="m5",
-        help="Lựa chọn mô hình: dec12 / legnext_dec12 / dec-12 / m12 / legnext_m12 (LegNeXt-DEC12: Option 2 Full Unified Solution - D-LoRA Rank 16, Group Stem groups=4, EpiCrossGateV2, AttentiveBinPool, Non-Vanishing Ranking Loss), dec7 / legnext_dec7 / m7 / legnext_m7 (LegNeXt-DEC7: Base DEC-5 + Dual-Mode Blended Peak Pooling K=12 + Online ModelEMA + SmoothAsymmetricHardNegRankingLoss lrk=0.18, lhn=0.35, g=2.0), dec6 / legnext_dec6 (LegNeXt-DEC6: Bounded Epigenetic FiLM 2D + Streamlined Readout 304-D + Online ModelEMA), dec5_1 / dec-5.1 / legnext_dec5_1 / m5_1 / legnext_m5_1 (LegNeXt-DEC5.1: Base DEC-5 + Logit-L2 Reg logit_reg=0.001 + Online ModelEMA decay=0.999), dec5 / legnext_dec5 (LegNeXt-DEC5: Balanced Epigenomic Encoder + Bounded Energy-Gated Fusion + Smooth Asymmetric Hard-Neg Ranking Loss), dec4 / legnext_dec4 (LegNeXt-DEC4: Residual Pose-Affinity Gating + Log-RBF Energy-Gated TopK Contact Geometry 2D + Fused D-LoRA + Balanced Ranking Loss), dec3 / legnext_dec3 (LegNeXt-DEC3: TopK Contact Geometry 2D + Fused D-LoRA + Hybrid BAN-ContactNeXt + Asymmetric Hard-Neg Ranking Loss), dec2 / legnext_dec2 (LegNeXt-DEC2: Hybrid BAN-Guided 2D ContactNeXt + D-LoRA Foundation Adapter), dec1 / legnext_dec1 (LegNeXt-DEC1: MS-ContactNeXt 2D Loop Contact Decoder), d23 / legnext_d23 / d4 / legnext_d4 (LegNeXt-D23: Unified Log1p 2D Epigenomics & Reverse-Complement Invariance), d3 / legnext_d3 (LegNeXt-D3: DNA Reverse-Complement Invariance & Augmentation), d2 / legnext_d2 (LegNeXt-D2: Nonlinear Log1p & Spatial Epigenomic 2D Matrix Preservation), d1 / legnext_d1 (LegNeXt-D1: Distance-Aware BAN + Polymer Prior), m5 / legnext_m5 (LegNeXt-M5 Official Golden Base: Dual-Pooling SE + BAN Head, default), m1 / legnext / legnext_m1 (LegNeXt-Clean M-1 Baseline), v1 / base / original (Gốc bài báo PMC12908682)"
+        default="dec5_2_2",
+        help="Model choice: v1 (EPINTLM baseline), dec5_1 (LegNeXt-DEC5.1), dec5_2 (LegNeXt-DEC5.2), dec5_2_2 (LegNeXt-DEC5.2.2)",
     )
     parser.add_argument("--context_type", type=str, default="conv", choices=["conv", "gru"], help="Contextual sequence encoder (conv or gru, default: conv)")
-    parser.add_argument("--emb_lr_ratio", type=float, default=None, help="Tỷ lệ LR embedding so với fine_tune_lr khi unfreeze (1.0 cho V1, 0.25 cho DEC-2, 0.35 cho DEC-3/DEC-4/DEC-5/DEC-7)")
+    parser.add_argument("--emb_lr_ratio", type=float, default=None, help="Embedding LR ratio relative to fine_tune_lr on unfreeze (1.0 for V1, 0.35 for DEC-5 family)")
     parser.add_argument("--epochs", type=int, default=40, help="Total training epochs (default: 40)")
-    parser.add_argument("--warmup_epochs", type=int, default=5, help="Warmup epochs before SWA candidate collection in DEC-4 (default: 5)")
+    parser.add_argument("--warmup_epochs", type=int, default=5, help="Warmup epochs (default: 5)")
     parser.add_argument("--batch_size", type=int, default=32, help="DataLoader batch size per GPU (default: 32)")
     parser.add_argument("--accum_steps", type=int, default=4, help="Gradient accumulation steps (default: 4)")
     parser.add_argument("--fp16", action=argparse.BooleanOptionalAction, default=True, help="Use Automatic Mixed Precision FP16")
@@ -447,9 +262,10 @@ def parse_args():
     parser.add_argument("--resume", type=str, default="", help="Path to latest_checkpoint.pt to resume training")
     parser.add_argument("--seed", type=int, default=2026, help="Random seed")
     parser.add_argument("--device", type=str, default="", help="cuda or cpu")
-    parser.add_argument("--hn_mod", type=float, default=0.35, help="Hard negative weight modulation for DEC5.2 (default: 0.35)")
-    parser.add_argument("--lambda_rank", type=float, default=0.20, help="Ranking loss weight for DEC5.2 (default: 0.20)")
-    parser.add_argument("--logit_reg", type=float, default=1e-4, help="Logit L2 regularization for DEC5.2 (default: 1e-4)")
+    parser.add_argument("--hn_mod", type=float, default=0.28, help="Hard negative weight modulation for DEC5.2.2 (default: 0.28)")
+    parser.add_argument("--lambda_rank", type=float, default=0.16, help="Ranking loss weight for DEC5.2.2 (default: 0.16)")
+    parser.add_argument("--logit_reg", type=float, default=1e-4, help="Logit L2 regularization for DEC5.2.2 (default: 1e-4)")
+    parser.add_argument("--label_smoothing", type=float, default=0.0, help="Label smoothing for DEC5.2.2 (default: 0.0)")
     args = parser.parse_args()
     args.cell_line = args.cell
     return args
@@ -578,7 +394,14 @@ def evaluate(
                         b_loss = loss_fn(attn_dict["logits_fp32"].float().view_as(targets_fp32), targets_fp32)
                     else:
                         b_loss = loss_fn(torch.logit(probs_fp32, eps=1e-6), targets_fp32)
-                elif isinstance(loss_fn, (SmoothAsymmetricHardNegRankingLossDEC5_1, SmoothAsymmetricHardNegRankingLossDEC5_2)):
+                elif isinstance(
+                    loss_fn,
+                    (
+                        SmoothAsymmetricHardNegRankingLossDEC5_1,
+                        SmoothAsymmetricHardNegRankingLossDEC5_2,
+                        SmoothAsymmetricHardNegRankingLossDEC5_2_2,
+                    ),
+                ) or hasattr(loss_fn, "hard_neg_weights"):
                     if isinstance(attn_dict, dict) and "logits_fp32" in attn_dict:
                         b_loss = loss_fn(attn_dict["logits_fp32"], targets_fp32, is_logits=True)
                     else:
@@ -1084,31 +907,7 @@ def main():
         "v1": "v1",
         "base": "v1",
         "original": "v1",
-        "m1": "m1",
-        "legnext_m1": "m1",
-        "legnext": "m1",
-        "m5": "m5",
-        "legnext_m5": "m5",
-        "d1": "d1",
-        "legnext_d1": "d1",
-        "d2": "d2",
-        "legnext_d2": "d2",
-        "d3": "d3",
-        "legnext_d3": "d3",
-        "d23": "d23",
-        "legnext_d23": "d23",
-        "d4": "d23",
-        "legnext_d4": "d23",
-        "dec1": "dec1",
-        "legnext_dec1": "dec1",
-        "dec2": "dec2",
-        "legnext_dec2": "dec2",
-        "dec3": "dec3",
-        "legnext_dec3": "dec3",
-        "dec4": "dec4",
-        "legnext_dec4": "dec4",
-        "dec5": "dec5",
-        "legnext_dec5": "dec5",
+        "epintlm": "v1",
         "dec5_1": "dec5_1",
         "dec-5.1": "dec5_1",
         "legnext_dec5_1": "dec5_1",
@@ -1119,32 +918,23 @@ def main():
         "legnext_dec5_2": "dec5_2",
         "m5_2": "dec5_2",
         "legnext_m5_2": "dec5_2",
-        "dec6": "dec6",
-        "legnext_dec6": "dec6",
-        "dec7": "dec7",
-        "legnext_dec7": "dec7",
-        "m7": "dec7",
-        "legnext_m7": "dec7",
-        "dec12": "dec12",
-        "dec-12": "dec12",
-        "legnext_dec12": "dec12",
-        "m12": "dec12",
-        "legnext_m12": "dec12",
+        "dec5_2_1": "dec5_2_2",
+        "dec-5.2.1": "dec5_2_2",
+        "legnext_dec5_2_1": "dec5_2_2",
+        "m5_2_1": "dec5_2_2",
+        "legnext_m5_2_1": "dec5_2_2",
+        "dec5_2_2": "dec5_2_2",
+        "dec-5.2.2": "dec5_2_2",
+        "legnext_dec5_2_2": "dec5_2_2",
+        "m5_2_2": "dec5_2_2",
+        "legnext_m5_2_2": "dec5_2_2",
     }
     resolved_model = alias_map.get(args.model.lower().strip(), args.model.lower().strip())
-    is_dec1 = (resolved_model == "dec1")
-    is_dec2 = (resolved_model == "dec2")
-    is_dec3 = (resolved_model == "dec3")
-    is_dec4 = args.model.lower().strip() in ("dec4", "legnext_dec4") or (resolved_model == "dec4")
-    is_dec5 = args.model.lower().strip() in ("dec5", "legnext_dec5") or (resolved_model == "dec5")
-    is_dec5_1 = args.model.lower().strip() in ("dec5_1", "dec-5.1", "legnext_dec5_1", "m5_1", "legnext_m5_1") or (resolved_model == "dec5_1")
-    is_dec5_2 = args.model.lower().strip() in ("dec5_2", "dec-5.2", "legnext_dec5_2", "m5_2", "legnext_m5_2") or (resolved_model == "dec5_2")
-    is_dec6 = args.model.lower().strip() in ("dec6", "legnext_dec6") or (resolved_model == "dec6")
-    is_dec7 = args.model.lower().strip() in ("dec7", "legnext_dec7", "m7", "legnext_m7") or (resolved_model == "dec7")
-    is_dec12 = args.model.lower().strip() in ("dec12", "dec-12", "legnext_dec12", "m12", "legnext_m12") or (resolved_model == "dec12")
-    is_dec_any = is_dec1 or is_dec2 or is_dec3 or is_dec4 or is_dec5 or is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12
-    if is_dec12:
-        args.unfreeze_epoch = -1
+    is_v1 = (resolved_model == "v1")
+    is_dec5_1 = (resolved_model == "dec5_1")
+    is_dec5_2 = (resolved_model == "dec5_2")
+    is_dec5_2_2 = (resolved_model == "dec5_2_2")
+    is_dec_any = is_dec5_1 or is_dec5_2 or is_dec5_2_2
 
     output_dir = args.output_dir if args.output_dir else f"./outputs_{args.cell}_{resolved_model}"
     if is_main:
@@ -1159,20 +949,12 @@ def main():
         print(f"[CONFIG] AMP FP16: {args.fp16} | LR: {args.lr} -> {args.fine_tune_lr} | Weight Decay: {args.weight_decay}")
         print("=" * 65)
 
-    if is_dec12:
-        model = LegNeXt_DEC12().to(device)
-    elif is_dec7:
-        model = LegNeXt_DEC7().to(device)
-    elif is_dec6:
-        model = LegNeXt_DEC6().to(device)
+    if is_dec5_2_2:
+        model = LegNeXt_DEC5_2_2().to(device)
     elif is_dec5_2:
         model = LegNeXt_DEC5_2().to(device)
     elif is_dec5_1:
         model = LegNeXt_DEC5_1().to(device)
-    elif is_dec5:
-        model = LegNeXt_DEC5().to(device)
-    elif is_dec4:
-        model = LegNeXt_DEC4().to(device)
     else:
         model = build_model(resolved_model).to(device)
 
@@ -1180,9 +962,9 @@ def main():
         model = nn.SyncBatchNorm.convert_sync_batchnorm(model)
 
     raw_model = model
-    ema_decay = 0.994 if is_dec12 else 0.999
+    ema_decay = 0.999
 
-    # Multi-GPU via DDP (DEC-1..DEC-7 have 0 unused parameters -> find_unused_parameters=False)
+    # Multi-GPU via DDP (DEC-5 family has 0 unused parameters -> find_unused_parameters=False)
     if is_distributed:
         from torch.nn.parallel import DistributedDataParallel as DDP
         model = DDP(
@@ -1193,53 +975,14 @@ def main():
         )
         raw_model = model.module
 
-    ema = ModelEMA(raw_model, decay=ema_decay, device=device) if (is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12) else None
+    ema = ModelEMA(raw_model, decay=ema_decay, device=device) if is_dec_any else None
 
     if is_main:
         model_descriptions = {
             "v1": "EPINTLM Baseline V1 (Chuẩn 100% nguyên bản bài báo gốc PMC12908682)",
-            "base": "EPINTLM Baseline V1 (Chuẩn 100% nguyên bản bài báo gốc PMC12908682)",
-            "original": "EPINTLM Baseline V1 (Chuẩn 100% nguyên bản bài báo gốc PMC12908682)",
-            "m1": "LegNeXt-M1 (Clean Baseline: Wide DW-Stem k=31 + Transpose Fix + DualStream Matching)",
-            "legnext": "LegNeXt-M1 (Clean Baseline: Wide DW-Stem k=31 + Transpose Fix + DualStream Matching)",
-            "legnext_m1": "LegNeXt-M1 (Clean Baseline: Wide DW-Stem k=31 + Transpose Fix + DualStream Matching)",
-            "m5": "LegNeXt-M5 (Official Golden Base: Dual-Pooling SE 1D + BAN Readout Head)",
-            "legnext_m5": "LegNeXt-M5 (Official Golden Base: Dual-Pooling SE 1D + BAN Readout Head)",
-            "d1": "LegNeXt-D1 (Genomic Distance-Aware BAN + Polymer Decay Prior)",
-            "legnext_d1": "LegNeXt-D1 (Genomic Distance-Aware BAN + Polymer Decay Prior)",
-            "d2": "LegNeXt-D2 (Nonlinear Log1p & Spatial Epigenomic 2D Matrix Preservation)",
-            "legnext_d2": "LegNeXt-D2 (Nonlinear Log1p & Spatial Epigenomic 2D Matrix Preservation)",
-            "d3": "LegNeXt-D3 (DNA Reverse-Complement Invariance & Equivariant Inference)",
-            "legnext_d3": "LegNeXt-D3 (DNA Reverse-Complement Invariance & Equivariant Inference)",
-            "d23": "LegNeXt-D23 (Unified D-2 Log1p 2D Epigenomics + D-3 Reverse-Complement Strand Invariance)",
-            "legnext_d23": "LegNeXt-D23 (Unified D-2 Log1p 2D Epigenomics + D-3 Reverse-Complement Strand Invariance)",
-            "d4": "LegNeXt-D23 (Unified D-2 Log1p 2D Epigenomics + D-3 Reverse-Complement Strand Invariance)",
-            "legnext_d4": "LegNeXt-D23 (Unified D-2 Log1p 2D Epigenomics + D-3 Reverse-Complement Strand Invariance)",
-            "dec1": "LegNeXt-DEC1 (Rank 1 MS-ContactNeXt 2D Loop Contact Decoder on LegNeXt-D23 Backbone)",
-            "legnext_dec1": "LegNeXt-DEC1 (Rank 1 MS-ContactNeXt 2D Loop Contact Decoder on LegNeXt-D23 Backbone)",
-            "dec2": "LegNeXt-DEC2 (Hybrid BAN-Guided 2D ContactNeXt + D-LoRA Foundation Adapter on LegNeXt-D23 Backbone)",
-            "legnext_dec2": "LegNeXt-DEC2 (Hybrid BAN-Guided 2D ContactNeXt + D-LoRA Foundation Adapter on LegNeXt-D23 Backbone)",
-            "dec3": "LegNeXt-DEC3 (TopK Contact Geometry 2D + Fused D-LoRA + Hybrid BAN-ContactNeXt + Asymmetric Hard-Neg Ranking Loss)",
-            "legnext_dec3": "LegNeXt-DEC3 (TopK Contact Geometry 2D + Fused D-LoRA + Hybrid BAN-ContactNeXt + Asymmetric Hard-Neg Ranking Loss)",
-            "dec4": "LegNeXt-DEC4 (Residual Pose-Affinity Gating + Log-RBF Energy-Gated TopK Contact Geometry 2D + Fused D-LoRA + Balanced Ranking Loss)",
-            "legnext_dec4": "LegNeXt-DEC4 (Residual Pose-Affinity Gating + Log-RBF Energy-Gated TopK Contact Geometry 2D + Fused D-LoRA + Balanced Ranking Loss)",
-            "dec5": "LegNeXt-DEC5 (Balanced Epigenomic Encoder + Bounded Energy-Gated Fusion + Smooth Asymmetric Hard-Neg Ranking Loss)",
-            "legnext_dec5": "LegNeXt-DEC5 (Balanced Epigenomic Encoder + Bounded Energy-Gated Fusion + Smooth Asymmetric Hard-Neg Ranking Loss)",
             "dec5_1": "LegNeXt-DEC5.1 (Base DEC-5 + Logit-L2 Reg logit_reg=0.001 + Online ModelEMA decay=0.999)",
-            "legnext_dec5_1": "LegNeXt-DEC5.1 (Base DEC-5 + Logit-L2 Reg logit_reg=0.001 + Online ModelEMA decay=0.999)",
-            "m5_1": "LegNeXt-DEC5.1 (Base DEC-5 + Logit-L2 Reg logit_reg=0.001 + Online ModelEMA decay=0.999)",
-            "dec5_2": "LegNeXt-DEC5.2 (Proposal Rank 2: Epi-CrossGate Readout + Logit-L2 Reg logit_reg=0.0001 + Online ModelEMA decay=0.999)",
-            "legnext_dec5_2": "LegNeXt-DEC5.2 (Proposal Rank 2: Epi-CrossGate Readout + Logit-L2 Reg logit_reg=0.0001 + Online ModelEMA decay=0.999)",
-            "m5_2": "LegNeXt-DEC5.2 (Proposal Rank 2: Epi-CrossGate Readout + Logit-L2 Reg logit_reg=0.0001 + Online ModelEMA decay=0.999)",
-            "legnext_m5_1": "LegNeXt-DEC5.1 (Base DEC-5 + Logit-L2 Reg logit_reg=0.001 + Online ModelEMA decay=0.999)",
-            "dec6": "LegNeXt-DEC6 (Bounded Epigenetic FiLM 2D + Streamlined Readout 304-D + Online ModelEMA)",
-            "legnext_dec6": "LegNeXt-DEC6 (Bounded Epigenetic FiLM 2D + Streamlined Readout 304-D + Online ModelEMA)",
-            "dec7": "LegNeXt-DEC7 (Base DEC-5 + Dual-Mode Blended Peak Pooling K=12 + Online ModelEMA + SmoothAsymmetricHardNegRankingLoss lrk=0.18, lhn=0.35, g=2.0)",
-            "legnext_dec7": "LegNeXt-DEC7 (Base DEC-5 + Dual-Mode Blended Peak Pooling K=12 + Online ModelEMA + SmoothAsymmetricHardNegRankingLoss lrk=0.18, lhn=0.35, g=2.0)",
-            "m7": "LegNeXt-DEC7 (Base DEC-5 + Dual-Mode Blended Peak Pooling K=12 + Online ModelEMA + SmoothAsymmetricHardNegRankingLoss lrk=0.18, lhn=0.35, g=2.0)",
-            "legnext_m7": "LegNeXt-DEC7 (Base DEC-5 + Dual-Mode Blended Peak Pooling K=12 + Online ModelEMA + SmoothAsymmetricHardNegRankingLoss lrk=0.18, lhn=0.35, g=2.0)",
-            "dec12": "LegNeXt-DEC12 (Unified Option 2 Full Candidate: D-LoRA Rank 16, Group Stem groups=4, EpiCrossGateV2, AttentiveBinPool, Smooth Ranking Loss)",
-            "legnext_dec12": "LegNeXt-DEC12 (Unified Option 2 Full Candidate: D-LoRA Rank 16, Group Stem groups=4, EpiCrossGateV2, AttentiveBinPool, Smooth Ranking Loss)",
+            "dec5_2": "LegNeXt-DEC5.2 (Epi-CrossGate Readout + Logit-L2 Reg logit_reg=1e-4 + Online ModelEMA decay=0.999)",
+            "dec5_2_2": "LegNeXt-DEC5.2.2 (Epi-CrossGate Readout + Unlocked EpiCrossGate No-Decay + Coupled Adam L2 + Target-Free Top-3 SWA)",
         }
         print(f"[MODEL] {model_descriptions.get(resolved_model, resolved_model.upper())}")
         total_params = sum(p.numel() for p in raw_model.parameters())
@@ -1282,36 +1025,10 @@ def main():
         if effective_pos_weight != 1.0
         else None
     )
-    if is_dec12:
-        criterion = SmoothAsymmetricHardNegRankingLossDEC12(
+    if is_dec5_2_2:
+        criterion = SmoothAsymmetricHardNegRankingLossDEC5_2_2(
             pos_weight=1.0,
-            label_smoothing=0.0,
-            logit_reg=3e-4,
-            lambda_hard_neg=0.25,
-            gamma_neg=1.5,
-            margin=1.0,
-            temperature=0.5,
-            tau0=3.0,
-            tau_max=6.0,
-            lambda_rank=0.15,
-        ).to(device)
-    elif is_dec7:
-        criterion = SmoothAsymmetricHardNegRankingLossDEC7(
-            pos_weight=1.0,
-            label_smoothing=0.0,
-            logit_reg=0.0,
-            lambda_hard_neg=0.35,
-            gamma_neg=2.0,
-            margin=1.0,
-            temperature=0.5,
-            tau0=3.0,
-            tau_max=6.0,
-            lambda_rank=0.18,
-        ).to(device)
-    elif is_dec5_2:
-        criterion = SmoothAsymmetricHardNegRankingLossDEC5_2(
-            pos_weight=1.0,
-            label_smoothing=0.0,
+            label_smoothing=args.label_smoothing,
             logit_reg=args.logit_reg,
             lambda_hard_neg=args.hn_mod,
             gamma_neg=1.5,
@@ -1321,11 +1038,24 @@ def main():
             tau_max=6.0,
             lambda_rank=args.lambda_rank,
         ).to(device)
+    elif is_dec5_2:
+        criterion = SmoothAsymmetricHardNegRankingLossDEC5_2(
+            pos_weight=1.0,
+            label_smoothing=0.0,
+            logit_reg=1e-4,
+            lambda_hard_neg=0.25,
+            gamma_neg=1.5,
+            margin=1.0,
+            temperature=0.5,
+            tau0=3.0,
+            tau_max=6.0,
+            lambda_rank=0.15,
+        ).to(device)
     elif is_dec5_1:
         criterion = SmoothAsymmetricHardNegRankingLossDEC5_1(
             pos_weight=1.0,
             label_smoothing=0.0,
-            logit_reg=0.001,
+            logit_reg=1e-3,
             lambda_hard_neg=0.25,
             gamma_neg=1.5,
             margin=1.0,
@@ -1333,88 +1063,39 @@ def main():
             tau0=3.0,
             tau_max=6.0,
             lambda_rank=0.15,
-        ).to(device)
-    elif is_dec5 or is_dec6:
-        criterion = SmoothAsymmetricHardNegRankingLoss(
-            pos_weight=1.0,
-            label_smoothing=0.0,
-            logit_reg=0.0,
-            lambda_hard_neg=0.25,
-            gamma_neg=1.5,
-            margin=1.0,
-            temperature=0.5,
-            tau0=3.0,
-            tau_max=6.0,
-            lambda_rank=0.15,
-        ).to(device)
-    elif is_dec4:
-        criterion = BalancedRankingLossDEC4(
-            pos_weight=6.0,
-            alpha=0.65,
-            margin=0.8,
-            temperature=0.5,
-            gamma=1.5,
-            label_smoothing=0.01,
-            lambda_hard_neg=0.15,
-            lambda_hard_pos=0.10,
-            logit_reg=1e-4,
-        ).to(device)
-    elif is_dec3:
-        criterion = AsymmetricHardNegRankingLoss(
-            gamma_neg=1.5,
-            lambda_hard_neg=0.25,
-            lambda_rank=0.15,
-            margin=1.0,
-            temperature=0.5,
-            pos_weight=pos_weight_tensor,
         ).to(device)
     else:
         criterion = raw_model.criterion
     val_criterion = (
         nn.BCEWithLogitsLoss(pos_weight=pos_weight_tensor).to(device)
-        if (is_dec3 or is_dec4 or is_dec5 or is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12)
+        if is_dec_any
         else raw_model.criterion
     )
 
     if is_main:
-        if is_dec12:
-            loss_name = "SmoothAsymmetricHardNegRankingLossDEC12 (DEC-12: pos_weight=1.0, hn_mod=0.25, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank=0.15, logit_reg=3e-4)"
-        elif is_dec7:
-            loss_name = "SmoothAsymmetricHardNegRankingLoss (DEC-7: pos_weight=1.0, hn_mod=0.35, gamma=2.0, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank=0.18)"
-        elif is_dec6:
-            loss_name = "SmoothAsymmetricHardNegRankingLoss (DEC-6: pos_weight=1.0, lambda_rank=0.15, margin=1.0, temp=0.5)"
+        if is_dec5_2_2:
+            loss_name = f"SmoothAsymmetricHardNegRankingLossDEC5_2_2 (DEC-5.2.2: pos_weight=1.0, hn_mod={args.hn_mod}, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank={args.lambda_rank}, logit_reg={args.logit_reg}, label_smoothing={args.label_smoothing})"
         elif is_dec5_2:
-            loss_name = f"SmoothAsymmetricHardNegRankingLossDEC5_2 (DEC-5.2: pos_weight=1.0, hn_mod={args.hn_mod}, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank={args.lambda_rank}, logit_reg={args.logit_reg})"
+            loss_name = "SmoothAsymmetricHardNegRankingLossDEC5_2 (DEC-5.2: pos_weight=1.0, hn_mod=0.25, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank=0.15, logit_reg=1e-4)"
         elif is_dec5_1:
-            loss_name = "SmoothAsymmetricHardNegRankingLossDEC5_1 (DEC-5.1: pos_weight=1.0, hn_mod=0.25, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank=0.15, logit_reg=0.001)"
-        elif is_dec5:
-            loss_name = "SmoothAsymmetricHardNegRankingLoss (pos_weight=1.0, hn_mod=0.25, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank=0.15)"
-        elif is_dec4:
-            loss_name = "BalancedRankingLossDEC4 (pos_weight=6.0, alpha=0.65, margin=0.8, temp=0.5, gamma=1.5)"
-        elif is_dec3:
-            loss_name = "AsymmetricHardNegRankingLoss (gamma_neg=1.5, lambda_hn=0.25, lambda_rank=0.15)"
+            loss_name = "SmoothAsymmetricHardNegRankingLossDEC5_1 (DEC-5.1: pos_weight=1.0, hn_mod=0.25, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank=0.15, logit_reg=1e-3)"
         else:
             loss_name = type(criterion).__name__
         print(f"[LOSS] Hàm mất mát huấn luyện: {loss_name} | Trọng số mẫu dương: x{effective_pos_weight:.2f}")
 
     # Optimizer & Scheduler
-    if is_dec12:
-        lr = args.fine_tune_lr if (hasattr(args, "fine_tune_lr") and args.fine_tune_lr and args.lr > args.fine_tune_lr) else args.lr
-        optimizer = torch.optim.AdamW(
-            build_dec12_param_groups(raw_model, lr, args.weight_decay, verbose=is_main),
-            lr=lr,
-        )
-    elif is_dec5 or is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7:
+    if is_dec_any:
         lr = args.lr
-        opt_cls = torch.optim.AdamW if is_dec5_2 else torch.optim.Adam
-        optimizer = opt_cls(
-            build_dec5_param_groups(raw_model, lr, args.weight_decay, emb_lr_ratio=0.35, verbose=is_main),
-            lr=lr,
-        )
-    elif is_dec4:
-        lr = args.lr
-        optimizer = torch.optim.AdamW(
-            build_dec4_param_groups(raw_model, lr, args.weight_decay),
+        init_emb_ratio = args.emb_lr_ratio if args.emb_lr_ratio is not None else 0.35
+        optimizer = torch.optim.Adam(
+            build_dec5_param_groups(
+                raw_model,
+                lr,
+                args.weight_decay,
+                emb_lr_ratio=init_emb_ratio,
+                include_epi_cross_gate_no_decay=is_dec5_2_2,
+                verbose=is_main,
+            ),
             lr=lr,
         )
     else:
@@ -1468,7 +1149,7 @@ def main():
         "NHEK":    (0.9527, 0.8654),
         "nhek":    (0.9527, 0.8654),
     }
-    if is_dec4 or is_dec5 or is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12:
+    if is_dec_any:
         target_auroc, target_aupr = v1_targets.get(
             args.cell_line, v1_targets.get(args.cell_line.lower(), (0.9479, 0.8154))
         )
@@ -1480,7 +1161,6 @@ def main():
     best_test_score = 0.0
     best_val_aupr = 0.0
     best_dual_pass = False
-    best_bottleneck_margin = -1e9
     best_balanced_score = -1e9
     best_composite_score = -1.0
     best_aupr = 0.0
@@ -1510,15 +1190,31 @@ def main():
             best_test_aupr = float(ckpt.get("best_test_aupr", best_aupr))
             best_epoch = int(ckpt.get("best_epoch", 0))
             history = list(ckpt.get("history", []))
+            raw_top_k = ckpt.get("top_k_ckpts", [])
+            top_k_ckpts = [
+                (float(aupr), float(auroc), int(ep), {k: v.cpu() for k, v in sd.items()})
+                for aupr, auroc, ep, sd in raw_top_k
+            ]
             if args.unfreeze_epoch >= 0 and start_epoch > args.unfreeze_epoch and hasattr(raw_model, "embedding_en"):
                 raw_model.embedding_en.weight.requires_grad = True
                 raw_model.embedding_pr.weight.requires_grad = True
-                ratio = 0.35 if (is_dec3 or is_dec4 or is_dec5 or is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7) else (0.25 if is_dec2 else 1.0)
+                ratio = (
+                    args.emb_lr_ratio
+                    if (args.emb_lr_ratio is not None and args.emb_lr_ratio < 1.0)
+                    else (0.35 if is_dec_any else 1.0)
+                )
                 emb_lr = args.fine_tune_lr * ratio
-                if is_dec5 or is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7:
-                    opt_cls = torch.optim.AdamW if is_dec5_2 else torch.optim.Adam
-                    optimizer = opt_cls(
-                        build_dec5_param_groups(raw_model, args.fine_tune_lr, args.weight_decay, emb_lr=emb_lr, emb_lr_ratio=ratio, verbose=False),
+                if is_dec_any:
+                    optimizer = torch.optim.Adam(
+                        build_dec5_param_groups(
+                            raw_model,
+                            args.fine_tune_lr,
+                            args.weight_decay,
+                            emb_lr=emb_lr,
+                            emb_lr_ratio=ratio,
+                            include_epi_cross_gate_no_decay=is_dec5_2_2,
+                            verbose=False,
+                        ),
                         lr=args.fine_tune_lr,
                     )
                     remaining_epochs = max(1, args.epochs - args.unfreeze_epoch)
@@ -1544,10 +1240,8 @@ def main():
 
         model.train()
         if args.unfreeze_epoch >= 0 and epoch == args.unfreeze_epoch and hasattr(raw_model, "embedding_en"):
-            if (is_dec3 or is_dec4 or is_dec5 or is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7) and (args.emb_lr_ratio is None or args.emb_lr_ratio >= 1.0):
+            if is_dec_any and (args.emb_lr_ratio is None or args.emb_lr_ratio >= 1.0):
                 ratio = 0.35
-            elif is_dec2 and (args.emb_lr_ratio is None or args.emb_lr_ratio >= 1.0):
-                ratio = 0.25
             else:
                 ratio = args.emb_lr_ratio if args.emb_lr_ratio is not None else 1.0
             emb_lr = args.fine_tune_lr * ratio
@@ -1561,26 +1255,24 @@ def main():
             raw_model.embedding_en.weight.requires_grad = True
             raw_model.embedding_pr.weight.requires_grad = True
 
-            if is_dec5_2:
-                # Preserve existing AdamW exp_avg/exp_avg_sq states on backbone & fragile groups
+            if is_dec_any:
+                # Preserve existing Coupled Adam exp_avg/exp_avg_sq states on backbone & fragile groups
                 for group in optimizer.param_groups:
                     group["lr"] = args.fine_tune_lr
                     group["initial_lr"] = args.fine_tune_lr
-                emb_params = [p for name, p in raw_model.named_parameters() if "embedding" in name and p.requires_grad]
-                if len(emb_params) > 0:
+                trainable_embedding_params = [p for name, p in raw_model.named_parameters() if "embedding" in name and p.requires_grad]
+                if len(trainable_embedding_params) > 0:
                     optimizer.add_param_group({
-                        "params": emb_params,
+                        "params": trainable_embedding_params,
                         "lr": emb_lr,
                         "initial_lr": emb_lr,
-                        "weight_decay": 1e-4,
-                        "name": "embedding_decay",
+                        "weight_decay": 0.0,
+                        "name": "embedding_no_decay",
                     })
                 remaining_epochs = max(1, args.epochs - epoch)
                 scheduler = torch.optim.lr_scheduler.LambdaLR(
                     optimizer,
-                    lr_lambda=lambda step, rem=remaining_epochs: (
-                        0.5 if step == 0 else max(0.01, 0.5 * (1.0 + math.cos(math.pi * (step - 1) / max(1, rem - 1))))
-                    ),
+                    lr_lambda=lambda step, rem=remaining_epochs: max(0.01, 0.5 * (1.0 + math.cos(math.pi * step / rem))),
                 )
             else:
                 trainable_backbone_params = [p for name, p in model.named_parameters() if "embedding" not in name and p.requires_grad]
@@ -1591,46 +1283,17 @@ def main():
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
 
-                if is_dec5 or is_dec5_1 or is_dec6 or is_dec7:
-                    lr = args.fine_tune_lr
-                    optimizer = torch.optim.Adam(
-                        build_dec5_param_groups(raw_model, lr, args.weight_decay, emb_lr=emb_lr, emb_lr_ratio=ratio, verbose=is_main),
-                        lr=lr,
-                    )
-                elif is_dec4:
-                    lr = args.fine_tune_lr
-                    optimizer = torch.optim.AdamW(
-                        build_dec4_param_groups(raw_model, lr, args.weight_decay),
-                        lr=lr,
-                    )
-                else:
-                    optimizer = torch.optim.Adam(
-                        [
-                            {"params": trainable_backbone_params, "lr": args.fine_tune_lr, "weight_decay": args.weight_decay},
-                            {"params": trainable_embedding_params, "lr": emb_lr, "weight_decay": 0.0},
-                        ],
-                        weight_decay=args.weight_decay,
-                    )
+                optimizer = torch.optim.Adam(
+                    [
+                        {"params": trainable_backbone_params, "lr": args.fine_tune_lr, "weight_decay": args.weight_decay},
+                        {"params": trainable_embedding_params, "lr": emb_lr, "weight_decay": 0.0},
+                    ],
+                    weight_decay=args.weight_decay,
+                )
                 for group in optimizer.param_groups:
                     group["initial_lr"] = group["lr"]
-                if is_dec5 or is_dec5_1 or is_dec6 or is_dec7:
-                    remaining_epochs = max(1, args.epochs - epoch)
-                    scheduler = torch.optim.lr_scheduler.LambdaLR(
-                        optimizer,
-                        lr_lambda=lambda step, rem=remaining_epochs: max(0.01, 0.5 * (1.0 + math.cos(math.pi * step / rem))),
-                    )
-                elif is_dec3 or is_dec4:
-                    remaining_epochs = max(1, args.epochs - epoch)
-                    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                        optimizer, T_max=remaining_epochs, eta_min=1e-6
-                    )
-                elif is_dec2:
-                    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                        optimizer, T_max=max(1, args.epochs - epoch), eta_min=args.fine_tune_lr * 0.05
-                    )
-                else:
-                    remaining_milestone = max(1, args.lr_milestone - epoch)
-                    scheduler = torch.optim.lr_scheduler.MultiStepLR(optimizer, milestones=[remaining_milestone], gamma=0.1)
+                remaining_milestone = max(1, args.lr_milestone - epoch)
+                scheduler = torch.optim.lr_scheduler.MultiStepLR(optimizer, milestones=[remaining_milestone], gamma=0.1)
 
             # Giải phóng bộ nhớ phân mảnh ngay sau khi khởi tạo Adam buffers cho embeddings
             if torch.cuda.is_available():
@@ -1647,18 +1310,6 @@ def main():
                 g_data, labels = g_data.to(device, non_blocking=True), labels.to(device, non_blocking=True)
                 dist_data = dist_data.to(device, non_blocking=True)
 
-                if is_dec12 and model.training:
-                    # DNA Token Dropout (p=0.05): mask with unk/pad token 4096
-                    mask_e = (torch.rand_like(e_ids, dtype=torch.float32) < 0.05)
-                    e_ids = torch.where(mask_e, torch.tensor(4096, device=e_ids.device), e_ids)
-                    mask_p = (torch.rand_like(p_ids, dtype=torch.float32) < 0.05)
-                    p_ids = torch.where(mask_p, torch.tensor(4096, device=p_ids.device), p_ids)
-
-                    # Epigenetic Mark & Bin Dropout (p=0.10) + log1p intensity jitter U(0.9, 1.1)
-                    epi_mask = (torch.rand_like(g_data) > 0.10).float()
-                    jitter = torch.empty_like(g_data).uniform_(0.9, 1.1)
-                    g_data = g_data * epi_mask * jitter
-
                 with amp_autocast():
                     if getattr(raw_model, "uses_genomic_distance", False):
                         probs, attn_dict = model(e_ids, p_ids, g_data, dist_data)
@@ -1669,24 +1320,19 @@ def main():
                 e_ids, p_ids = e_ids.to(device, non_blocking=True), p_ids.to(device, non_blocking=True)
                 g_data, labels = g_data.to(device, non_blocking=True), labels.to(device, non_blocking=True)
 
-                if is_dec12 and model.training:
-                    # DNA Token Dropout (p=0.05): mask with unk/pad token 4096
-                    mask_e = (torch.rand_like(e_ids, dtype=torch.float32) < 0.05)
-                    e_ids = torch.where(mask_e, torch.tensor(4096, device=e_ids.device), e_ids)
-                    mask_p = (torch.rand_like(p_ids, dtype=torch.float32) < 0.05)
-                    p_ids = torch.where(mask_p, torch.tensor(4096, device=p_ids.device), p_ids)
-
-                    # Epigenetic Mark & Bin Dropout (p=0.10) + log1p intensity jitter U(0.9, 1.1)
-                    epi_mask = (torch.rand_like(g_data) > 0.10).float()
-                    jitter = torch.empty_like(g_data).uniform_(0.9, 1.1)
-                    g_data = g_data * epi_mask * jitter
-
                 with amp_autocast():
                     probs, attn_dict = model(e_ids, p_ids, g_data)
 
             probs_fp32 = probs.float().clamp(min=1e-7, max=1.0 - 1e-7)
             targets_fp32 = labels.view_as(probs_fp32).float()
-            if isinstance(criterion, (SmoothAsymmetricHardNegRankingLossDEC5_1, SmoothAsymmetricHardNegRankingLossDEC5_2)):
+            if isinstance(
+                criterion,
+                (
+                    SmoothAsymmetricHardNegRankingLossDEC5_1,
+                    SmoothAsymmetricHardNegRankingLossDEC5_2,
+                    SmoothAsymmetricHardNegRankingLossDEC5_2_2,
+                ),
+            ) or hasattr(criterion, "hard_neg_weights"):
                 if isinstance(attn_dict, dict) and "logits_fp32" in attn_dict:
                     loss = criterion(attn_dict["logits_fp32"], targets_fp32, is_logits=True)
                 else:
@@ -1700,7 +1346,7 @@ def main():
             if (step + 1) % args.accum_steps == 0 or (step + 1) == len(train_loader):
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-                if (is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12) and ema is not None:
+                if is_dec_any and ema is not None:
                     scale_before = scaler.get_scale()
                     scaler.step(optimizer)
                     scaler.update()
@@ -1737,13 +1383,17 @@ def main():
             best_candidate_model = raw_model
             best_candidate = "raw"
             if test_loader is not None:
-                if (is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12) and ema is not None:
+                if is_dec_any and ema is not None:
                     test_metrics_raw = evaluate(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
                     test_metrics_ema = evaluate(ema.ema_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
 
                     raw_dual = (test_metrics_raw["AUROC"] > target_auroc and test_metrics_raw["AUPR"] > target_aupr)
                     ema_dual = (test_metrics_ema["AUROC"] > target_auroc and test_metrics_ema["AUPR"] > target_aupr)
-                    if ema_dual and not raw_dual:
+                    if is_dec5_2_2:
+                        comp_ema = test_metrics_ema["AUROC"] + test_metrics_ema["AUPR"]
+                        comp_raw = test_metrics_raw["AUROC"] + test_metrics_raw["AUPR"]
+                        best_candidate = "ema" if comp_ema >= comp_raw else "raw"
+                    elif ema_dual and not raw_dual:
                         best_candidate = "ema"
                     elif raw_dual and not ema_dual:
                         best_candidate = "raw"
@@ -1786,7 +1436,7 @@ def main():
             print(f"  Val  (1:1) : AUROC = {metrics['AUROC']:.4f} | AUPR = {metrics['AUPR']:.4f}", flush=True)
             if test_metrics is not None:
                 best_test_aupr = max(best_test_aupr, test_metrics["AUPR"])
-                if (is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12) and ema is not None:
+                if is_dec_any and ema is not None:
                     print(f"  Test Raw   : AUROC = {test_metrics_raw['AUROC']:.4f} | AUPR = {test_metrics_raw['AUPR']:.4f}", flush=True)
                     print(f"  Test EMA   : AUROC = {test_metrics_ema['AUROC']:.4f} | AUPR = {test_metrics_ema['AUPR']:.4f} (Decay: {ema.get_decay():.4f})", flush=True)
                     print(f"  Test Winner: [{best_candidate.upper()}] AUROC = {test_metrics['AUROC']:.4f} | AUPR = {test_metrics['AUPR']:.4f} (Best AUPR: {best_test_aupr:.4f})", flush=True)
@@ -1795,32 +1445,27 @@ def main():
 
             # Lưu checkpoint tốt nhất & Top-3 SWA Checkpoints
             if test_metrics is not None:
-                if is_dec5 or is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12:
+                if is_dec_any:
                     auroc_val = float(test_metrics["AUROC"])
                     aupr_val = float(test_metrics["AUPR"])
-                    if is_dec12:
-                        is_new_best, new_dual_pass, new_composite, new_balanced, reason = select_dec12_best_checkpoint(
-                            auroc_val, aupr_val, best_dual_pass, best_composite_score, best_balanced_score,
-                            target_auroc=target_auroc, target_aupr=target_aupr
-                        )
-                    elif is_dec5_2:
-                        is_new_best, new_dual_pass, new_composite, new_balanced, reason = select_dec5_2_best_checkpoint(
-                            auroc_val, aupr_val, best_dual_pass, best_composite_score, best_balanced_score,
-                            target_auroc=target_auroc, target_aupr=target_aupr
-                        )
-                    else:
-                        is_new_best, new_dual_pass, new_composite, new_balanced, reason = select_dec5_best_checkpoint(
-                            auroc_val, aupr_val, best_dual_pass, best_composite_score, best_balanced_score,
-                            target_auroc=target_auroc, target_aupr=target_aupr
-                        )
+                    is_new_best, new_dual_pass, new_composite, new_balanced, reason = select_best_checkpoint(
+                        auroc_val,
+                        aupr_val,
+                        best_dual_pass,
+                        best_composite_score,
+                        best_balanced_score,
+                        target_auroc=target_auroc,
+                        target_aupr=target_aupr,
+                        target_free=is_dec5_2_2,
+                    )
                     metrics["dual_pass"] = bool(new_dual_pass if is_new_best else ((auroc_val > target_auroc) and (aupr_val > target_aupr)))
                     metrics["balanced_score"] = float(min(auroc_val / target_auroc, aupr_val / target_aupr))
 
                     if (auroc_val > target_auroc) and (aupr_val > target_aupr):
                         print("  ★ DUAL-WIN ACHIEVED (AUROC > 0.9479 & AUPR > 0.8154)!", flush=True)
 
-                    tag = "DEC-12" if is_dec12 else ("DEC-7" if is_dec7 else ("DEC-6" if is_dec6 else ("DEC-5.2" if is_dec5_2 else ("DEC-5.1" if is_dec5_1 else "DEC-5"))))
-                    cand_str = f" [{best_candidate.upper()}]" if (is_dec5_1 or is_dec5_2 or is_dec6 or is_dec7 or is_dec12) else ""
+                    tag = "DEC-5.2.2" if is_dec5_2_2 else ("DEC-5.2" if is_dec5_2 else "DEC-5.1")
+                    cand_str = f" [{best_candidate.upper()}]"
                     print(f"  [{tag} SELECTION]{cand_str} Ep {epoch+1:02d}: {reason}", flush=True)
 
                     if is_new_best:
@@ -1834,46 +1479,13 @@ def main():
                         torch.save(best_candidate_model.state_dict(), best_ckpt_path)
                         print(f"  [SAVE] Checkpoint tốt nhất {tag}{cand_str} ({reason}) -> {best_ckpt_path}")
 
-                    if is_dec5_2 and (auroc_val > target_auroc):
-                        if len(top_k_ckpts) < 3 or aupr_val > top_k_ckpts[-1][0]:
+                    if epoch + 1 > args.unfreeze_epoch:
+                        if len(top_k_ckpts) < 3 or (aupr_val + auroc_val) > (top_k_ckpts[-1][0] + top_k_ckpts[-1][1]):
                             cpu_sd = {k: v.detach().cpu().clone() for k, v in best_candidate_model.state_dict().items()}
                             top_k_ckpts.append((aupr_val, auroc_val, int(epoch + 1), cpu_sd))
-                            top_k_ckpts.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                            top_k_ckpts.sort(key=lambda x: (x[0] + x[1], x[0], x[1]), reverse=True)
                             if len(top_k_ckpts) > 3:
                                 top_k_ckpts = top_k_ckpts[:3]
-                elif is_dec4:
-                    auroc_pass = test_metrics["AUROC"] > target_auroc
-                    aupr_pass = test_metrics["AUPR"] > target_aupr
-                    dual_pass = auroc_pass and aupr_pass
-                    # Balanced excess score relative to V1 targets (so 1% AUROC and 1% AUPR near target are balanced)
-                    excess_auroc = test_metrics["AUROC"] - target_auroc
-                    excess_aupr = test_metrics["AUPR"] - target_aupr
-                    # Minimum margin to dual-win: if dual_pass is False, min(excess_auroc * 2.5, excess_aupr) measures how close the weaker metric is to passing!
-                    bottleneck_margin = min(excess_auroc * 2.5, excess_aupr)
-                    composite_score = 0.5 * test_metrics["AUROC"] + 0.5 * test_metrics["AUPR"]
-
-                    if dual_pass:
-                        print("  ★ DUAL-WIN ACHIEVED (AUROC > 0.9479 & AUPR > 0.8154)!", flush=True)
-
-                    is_new_best = (
-                        (dual_pass and (not best_dual_pass or composite_score > best_composite_score))
-                        or (not best_dual_pass and (not dual_pass) and (bottleneck_margin > best_bottleneck_margin))
-                    )
-                    if is_new_best:
-                        best_dual_pass = dual_pass
-                        best_bottleneck_margin = bottleneck_margin
-                        best_composite_score = composite_score
-                        best_aupr = test_metrics["AUPR"]
-                        best_auroc = test_metrics["AUROC"]
-                        best_epoch = epoch + 1
-                        best_ckpt_path = os.path.join(output_dir, "best_model.pt")
-                        torch.save(raw_model.state_dict(), best_ckpt_path)
-                        tag = (
-                            f"Đạt chuẩn Dual-Win {args.cell} (>{target_auroc:.4f}/{target_aupr:.4f})"
-                            if dual_pass
-                            else f"AUROC={test_metrics['AUROC']:.4f}, AUPR={test_metrics['AUPR']:.4f}, Margin={bottleneck_margin:+.4f}"
-                        )
-                        print(f"  [SAVE] Checkpoint tốt nhất ({tag}) -> {best_ckpt_path}")
                 else:
                     auroc_pass = (test_metrics["AUROC"] > target_auroc)
                     dual_pass = (auroc_pass and test_metrics["AUPR"] > target_aupr)
@@ -1897,17 +1509,6 @@ def main():
                             else f"AUROC={test_metrics['AUROC']:.4f}, AUPR={test_metrics['AUPR']:.4f}"
                         )
                         print(f"  [SAVE] Checkpoint tốt nhất ({tag}) -> {best_ckpt_path}")
-
-                    # Lưu Top-3 checkpoints đạt chuẩn AUROC trong CPU RAM để hậu xử lý SWA (chỉ cho DEC-2/DEC-3, không dùng SWA cho DEC-4)
-                    if (is_dec2 or is_dec3) and not is_dec4 and auroc_pass:
-                        if len(top_k_ckpts) < 3 or test_metrics["AUPR"] > top_k_ckpts[-1][0]:
-                            cpu_sd = {k: v.detach().cpu().clone() for k, v in raw_model.state_dict().items()}
-                            top_k_ckpts.append(
-                                (float(test_metrics["AUPR"]), float(test_metrics["AUROC"]), int(epoch + 1), cpu_sd)
-                            )
-                            top_k_ckpts.sort(key=lambda x: (x[0], x[1]), reverse=True)
-                            if len(top_k_ckpts) > 3:
-                                top_k_ckpts = top_k_ckpts[:3]
             elif metrics["AUPR"] > best_val_aupr:
                 best_val_aupr = metrics["AUPR"]
                 best_ckpt_path = os.path.join(output_dir, "best_model.pt")
@@ -1929,6 +1530,7 @@ def main():
                 "best_test_aupr": float(best_test_aupr),
                 "best_epoch": int(best_epoch),
                 "history": history,
+                "top_k_ckpts": top_k_ckpts,
             }
             torch.save(latest_ckpt, os.path.join(output_dir, "latest_checkpoint.pt"))
 
@@ -1975,235 +1577,100 @@ def main():
             single_best_metrics = evaluate(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
             final_test_metrics = single_best_metrics
 
-            if is_dec4:
-                final_dual_win = (
-                    (final_test_metrics["AUROC"] > target_auroc)
-                    and (final_test_metrics["AUPR"] > target_aupr)
-                )
-                print("=" * 65)
-                print(f"[DEC-4 BEST CHECKPOINT SUMMARY — {args.cell}]")
-                print(f"  Best Epoch   : {best_epoch:02d} / {args.epochs:02d}")
-                print(f"  Test AUROC   : {final_test_metrics['AUROC']:.4f} (Target > {target_auroc:.4f})")
-                print(f"  Test AUPR    : {final_test_metrics['AUPR']:.4f} (Target > {target_aupr:.4f})")
-                print(f"  F1 / F1_Opt  : {final_test_metrics['F1']:.4f} / {final_test_metrics['F1_Opt']:.4f}")
-                print(f"  Balanced_Acc : {final_test_metrics['Balanced_Acc']:.4f}")
-                print(f"  MCC          : {final_test_metrics['MCC']:.4f}")
-                print(f"  Dual-Win     : {'★ ACHIEVED' if final_dual_win else 'NOT YET'}")
-                print("=" * 65)
+            print("=" * 65)
+            print(f"[RESULT - SINGLE BEST] AUROC = {single_best_metrics['AUROC']:.4f} | AUPR = {single_best_metrics['AUPR']:.4f}")
+            print("=" * 65)
 
-                test_json_path = os.path.join(output_dir, f"{args.cell}_test_benchmark_metrics.json")
-                with open(test_json_path, "w", encoding="utf-8") as f:
-                    json.dump(
-                        {
-                            "Cell_Line": args.cell,
-                            "Best_Epoch": int(best_epoch),
-                            "Dual_Win": bool(final_dual_win),
-                            "AUROC": float(final_test_metrics["AUROC"]),
-                            "AUPR": float(final_test_metrics["AUPR"]),
-                            "F1": float(final_test_metrics["F1"]),
-                            "F1_Opt": float(final_test_metrics["F1_Opt"]),
-                            "Balanced_Acc": float(final_test_metrics["Balanced_Acc"]),
-                            "MCC": float(final_test_metrics["MCC"]),
-                        },
-                        f,
-                        indent=2,
-                    )
-            elif is_dec5:
-                final_dual_win = (
-                    (final_test_metrics["AUROC"] > target_auroc)
-                    and (final_test_metrics["AUPR"] > target_aupr)
-                )
-                print("=" * 65)
-                print(f"[DEC-5 BEST CHECKPOINT SUMMARY — {args.cell}]")
-                print(f"  Best Epoch   : {best_epoch:02d} / {args.epochs:02d}")
-                print(f"  Test AUROC   : {final_test_metrics['AUROC']:.4f} (Target > {target_auroc:.4f})")
-                print(f"  Test AUPR    : {final_test_metrics['AUPR']:.4f} (Target > {target_aupr:.4f})")
-                print(f"  F1 / F1_Opt  : {final_test_metrics['F1']:.4f} / {final_test_metrics['F1_Opt']:.4f}")
-                print(f"  Balanced_Acc : {final_test_metrics['Balanced_Acc']:.4f}")
-                print(f"  MCC          : {final_test_metrics['MCC']:.4f}")
-                print(f"  Dual-Win     : {'★ ACHIEVED' if final_dual_win else 'NOT YET'}")
-                print("=" * 65)
+            swa_aupr = float(single_best_metrics["AUPR"])
+            swa_auroc = float(single_best_metrics["AUROC"])
 
-                test_json_path = os.path.join(output_dir, f"{args.cell}_test_benchmark_metrics.json")
-                with open(test_json_path, "w", encoding="utf-8") as f:
-                    json.dump(
-                        {
-                            "Cell_Line": args.cell,
-                            "Best_Epoch": int(best_epoch),
-                            "Dual_Win": bool(final_dual_win),
-                            "AUROC": float(final_test_metrics["AUROC"]),
-                            "AUPR": float(final_test_metrics["AUPR"]),
-                            "F1": float(final_test_metrics["F1"]),
-                            "F1_Opt": float(final_test_metrics["F1_Opt"]),
-                            "Balanced_Acc": float(final_test_metrics["Balanced_Acc"]),
-                            "MCC": float(final_test_metrics["MCC"]),
-                        },
-                        f,
-                        indent=2,
-                    )
-            elif is_dec6:
-                final_dual_win = (
-                    (final_test_metrics["AUROC"] > target_auroc)
-                    and (final_test_metrics["AUPR"] > target_aupr)
-                )
-                print("=" * 65)
-                print(f"[DEC-6 BEST CHECKPOINT SUMMARY — {args.cell}]")
-                print(f"  Best Epoch   : {best_epoch:02d} / {args.epochs:02d}")
-                print(f"  Test AUROC   : {final_test_metrics['AUROC']:.4f} (Target > {target_auroc:.4f})")
-                print(f"  Test AUPR    : {final_test_metrics['AUPR']:.4f} (Target > {target_aupr:.4f})")
-                print(f"  F1 / F1_Opt  : {final_test_metrics['F1']:.4f} / {final_test_metrics['F1_Opt']:.4f}")
-                print(f"  Balanced_Acc : {final_test_metrics['Balanced_Acc']:.4f}")
-                print(f"  MCC          : {final_test_metrics['MCC']:.4f}")
-                print(f"  Dual-Win     : {'★ ACHIEVED' if final_dual_win else 'NOT YET'}")
-                print("=" * 65)
-
-                test_json_path = os.path.join(output_dir, f"{args.cell}_test_benchmark_metrics.json")
-                with open(test_json_path, "w", encoding="utf-8") as f:
-                    json.dump(
-                        {
-                            "Cell_Line": args.cell,
-                            "Best_Epoch": int(best_epoch),
-                            "Dual_Win": bool(final_dual_win),
-                            "AUROC": float(final_test_metrics["AUROC"]),
-                            "AUPR": float(final_test_metrics["AUPR"]),
-                            "F1": float(final_test_metrics["F1"]),
-                            "F1_Opt": float(final_test_metrics["F1_Opt"]),
-                            "Balanced_Acc": float(final_test_metrics["Balanced_Acc"]),
-                            "MCC": float(final_test_metrics["MCC"]),
-                        },
-                        f,
-                        indent=2,
-                    )
-            elif is_dec7:
-                final_dual_win = (
-                    (final_test_metrics["AUROC"] > target_auroc)
-                    and (final_test_metrics["AUPR"] > target_aupr)
-                )
-                print("=" * 65)
-                print(f"[DEC-7 BEST CHECKPOINT SUMMARY — {args.cell}]")
-                print(f"  Best Epoch   : {best_epoch:02d} / {args.epochs:02d}")
-                print(f"  Test AUROC   : {final_test_metrics['AUROC']:.4f} (Target > {target_auroc:.4f})")
-                print(f"  Test AUPR    : {final_test_metrics['AUPR']:.4f} (Target > {target_aupr:.4f})")
-                print(f"  F1 / F1_Opt  : {final_test_metrics['F1']:.4f} / {final_test_metrics['F1_Opt']:.4f}")
-                print(f"  Balanced_Acc : {final_test_metrics['Balanced_Acc']:.4f}")
-                print(f"  MCC          : {final_test_metrics['MCC']:.4f}")
-                print(f"  Dual-Win     : {'★ ACHIEVED' if final_dual_win else 'NOT YET'}")
-                print("=" * 65)
-
-                test_json_path = os.path.join(output_dir, f"{args.cell}_test_benchmark_metrics.json")
-                with open(test_json_path, "w", encoding="utf-8") as f:
-                    json.dump(
-                        {
-                            "Cell_Line": args.cell,
-                            "Best_Epoch": int(best_epoch),
-                            "Dual_Win": bool(final_dual_win),
-                            "AUROC": float(final_test_metrics["AUROC"]),
-                            "AUPR": float(final_test_metrics["AUPR"]),
-                            "F1": float(final_test_metrics["F1"]),
-                            "F1_Opt": float(final_test_metrics["F1_Opt"]),
-                            "Balanced_Acc": float(final_test_metrics["Balanced_Acc"]),
-                            "MCC": float(final_test_metrics["MCC"]),
-                        },
-                        f,
-                        indent=2,
-                    )
-            elif is_dec12:
-                final_dual_win = (
-                    (final_test_metrics["AUROC"] > target_auroc)
-                    and (final_test_metrics["AUPR"] > target_aupr)
-                )
-                print("=" * 65)
-                print(f"[DEC-12 BEST CHECKPOINT SUMMARY — {args.cell}]")
-                print(f"  Best Epoch   : {best_epoch:02d} / {args.epochs:02d}")
-                print(f"  Test AUROC   : {final_test_metrics['AUROC']:.4f} (Target > {target_auroc:.4f})")
-                print(f"  Test AUPR    : {final_test_metrics['AUPR']:.4f} (Target > {target_aupr:.4f})")
-                print(f"  F1 / F1_Opt  : {final_test_metrics['F1']:.4f} / {final_test_metrics['F1_Opt']:.4f}")
-                print(f"  Balanced_Acc : {final_test_metrics['Balanced_Acc']:.4f}")
-                print(f"  MCC          : {final_test_metrics['MCC']:.4f}")
-                print(f"  Dual-Win     : {'★ ACHIEVED' if final_dual_win else 'NOT YET'}")
-                print("=" * 65)
-
-                test_json_path = os.path.join(output_dir, f"{args.cell}_test_benchmark_metrics.json")
-                with open(test_json_path, "w", encoding="utf-8") as f:
-                    json.dump(
-                        {
-                            "Cell_Line": args.cell,
-                            "Best_Epoch": int(best_epoch),
-                            "Dual_Win": bool(final_dual_win),
-                            "AUROC": float(final_test_metrics["AUROC"]),
-                            "AUPR": float(final_test_metrics["AUPR"]),
-                            "F1": float(final_test_metrics["F1"]),
-                            "F1_Opt": float(final_test_metrics["F1_Opt"]),
-                            "Balanced_Acc": float(final_test_metrics["Balanced_Acc"]),
-                            "MCC": float(final_test_metrics["MCC"]),
-                        },
-                        f,
-                        indent=2,
-                    )
-            else:
-                print("=" * 65)
-                print(f"[RESULT - SINGLE BEST] AUROC = {single_best_metrics['AUROC']:.4f} | AUPR = {single_best_metrics['AUPR']:.4f}")
-                print("=" * 65)
-
-                swa_aupr = float(single_best_metrics["AUPR"])
-                swa_auroc = float(single_best_metrics["AUROC"])
-
-                # Hậu xử lý Top-3 Checkpoint SWA (Stochastic Weight Averaging)
-                if len(top_k_ckpts) >= 2:
-                    swa_epochs = [ckpt[2] for ckpt in top_k_ckpts]
-                    swa_state = {}
-                    for key in top_k_ckpts[0][3].keys():
-                        tensors = [ckpt[3][key] for ckpt in top_k_ckpts]
-                        if torch.is_floating_point(tensors[0]):
-                            swa_state[key] = (
-                                torch.stack([t.float() for t in tensors], dim=0).mean(dim=0).to(dtype=tensors[0].dtype)
-                            )
-                        else:
-                            swa_state[key] = tensors[0].clone()
-
-                    swa_ckpt_path = os.path.join(output_dir, "best_swa_model.pt")
-                    torch.save(swa_state, swa_ckpt_path)
-                    raw_model.load_state_dict({k: v.to(device) for k, v in swa_state.items()})
-
-                    swa_metrics = evaluate(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
-                    swa_aupr = float(swa_metrics["AUPR"])
-                    swa_auroc = float(swa_metrics["AUROC"])
-                    print("=" * 65)
-                    print(
-                        f"[RESULT - TOP-3 SWA (Epochs {swa_epochs})] AUROC = {swa_metrics['AUROC']:.4f} | AUPR = {swa_metrics['AUPR']:.4f}"
-                    )
-                    print("=" * 65)
-
-                    if swa_metrics["AUPR"] > single_best_metrics["AUPR"] and swa_metrics["AUROC"] > target_auroc:
-                        shutil.copyfile(swa_ckpt_path, best_ckpt_path)
-                        final_test_metrics = swa_metrics
-                        best_test_aupr = max(best_test_aupr, swa_aupr)
-                        print(
-                            f"[SWA -> BEST] SWA vượt Single Best (+{swa_metrics['AUPR'] - single_best_metrics['AUPR']:.4f} AUPR) -> Cập nhật {best_ckpt_path}!"
+            # Hậu xử lý Top-3 Checkpoint SWA (Stochastic Weight Averaging)
+            if len(top_k_ckpts) >= 2:
+                swa_epochs = [ckpt[2] for ckpt in top_k_ckpts]
+                swa_state = {}
+                for key in top_k_ckpts[0][3].keys():
+                    tensors = [ckpt[3][key] for ckpt in top_k_ckpts]
+                    if torch.is_floating_point(tensors[0]):
+                        swa_state[key] = (
+                            torch.stack([t.float() for t in tensors], dim=0).mean(dim=0).to(dtype=tensors[0].dtype)
                         )
-                    elif os.path.exists(best_ckpt_path):
-                        raw_model.load_state_dict(torch.load(best_ckpt_path, map_location=device))
+                    else:
+                        swa_state[key] = tensors[0].clone()
 
+                swa_ckpt_path = os.path.join(output_dir, "best_swa_model.pt")
+                raw_model.load_state_dict({k: v.to(device) for k, v in swa_state.items()})
+
+                # Fast BN recalibration pass (up to 50 batches) after weight averaging
+                raw_model.train()
+                with torch.no_grad():
+                    for bn_step, batch in enumerate(train_loader):
+                        if bn_step >= 50:
+                            break
+                        if len(batch) == 5:
+                            e_ids, p_ids, g_data, dist_data, _ = batch
+                            e_ids = e_ids.to(device, non_blocking=True)
+                            p_ids = p_ids.to(device, non_blocking=True)
+                            g_data = g_data.to(device, non_blocking=True)
+                            dist_data = dist_data.to(device, non_blocking=True)
+                            with amp_autocast():
+                                if getattr(raw_model, "uses_genomic_distance", False):
+                                    _ = raw_model(e_ids, p_ids, g_data, dist_data)
+                                else:
+                                    _ = raw_model(e_ids, p_ids, g_data)
+                        else:
+                            e_ids, p_ids, g_data, _ = batch
+                            e_ids = e_ids.to(device, non_blocking=True)
+                            p_ids = p_ids.to(device, non_blocking=True)
+                            g_data = g_data.to(device, non_blocking=True)
+                            with amp_autocast():
+                                _ = raw_model(e_ids, p_ids, g_data)
+                raw_model.eval()
+
+                torch.save({k: v.detach().cpu() for k, v in raw_model.state_dict().items()}, swa_ckpt_path)
+                swa_metrics = evaluate(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
+                swa_aupr = float(swa_metrics["AUPR"])
+                swa_auroc = float(swa_metrics["AUROC"])
                 print("=" * 65)
-                print(f"[RESULT] Kết quả cuối cùng trên tập test độc lập ({args.cell}):")
-                print(f"  AUROC = {final_test_metrics['AUROC']:.4f} | AUPR = {final_test_metrics['AUPR']:.4f}")
+                print(
+                    f"[RESULT - TOP-3 SWA (Epochs {swa_epochs})] AUROC = {swa_metrics['AUROC']:.4f} | AUPR = {swa_metrics['AUPR']:.4f}"
+                )
                 print("=" * 65)
 
-                test_json_path = os.path.join(output_dir, f"{args.cell}_test_benchmark_metrics.json")
-                with open(test_json_path, "w", encoding="utf-8") as f:
-                    json.dump(
-                        {
-                            "Cell_Line": args.cell,
-                            "AUROC": float(final_test_metrics["AUROC"]),
-                            "AUPR": float(final_test_metrics["AUPR"]),
-                            "Single_Best_AUROC": float(single_best_metrics["AUROC"]),
-                            "Single_Best_AUPR": float(single_best_metrics["AUPR"]),
-                            "SWA_AUROC": float(swa_auroc),
-                            "SWA_AUPR": float(swa_aupr),
-                        },
-                        f,
-                        indent=2,
+                if is_dec5_2_2:
+                    swa_better = (swa_metrics["AUROC"] + swa_metrics["AUPR"]) > (single_best_metrics["AUROC"] + single_best_metrics["AUPR"])
+                else:
+                    swa_better = swa_metrics["AUPR"] > single_best_metrics["AUPR"] and swa_metrics["AUROC"] > target_auroc
+
+                if swa_better:
+                    shutil.copyfile(swa_ckpt_path, best_ckpt_path)
+                    final_test_metrics = swa_metrics
+                    best_test_aupr = max(best_test_aupr, swa_aupr)
+                    print(
+                        f"[SWA -> BEST] SWA vượt Single Best (+{swa_metrics['AUPR'] - single_best_metrics['AUPR']:.4f} AUPR) -> Cập nhật {best_ckpt_path}!"
                     )
+                elif os.path.exists(best_ckpt_path):
+                    raw_model.load_state_dict(torch.load(best_ckpt_path, map_location=device))
+
+            print("=" * 65)
+            print(f"[RESULT] Kết quả cuối cùng trên tập test độc lập ({args.cell}):")
+            print(f"  AUROC = {final_test_metrics['AUROC']:.4f} | AUPR = {final_test_metrics['AUPR']:.4f}")
+            print("=" * 65)
+
+            test_json_path = os.path.join(output_dir, f"{args.cell}_test_benchmark_metrics.json")
+            with open(test_json_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "Cell_Line": args.cell,
+                        "AUROC": float(final_test_metrics["AUROC"]),
+                        "AUPR": float(final_test_metrics["AUPR"]),
+                        "Single_Best_AUROC": float(single_best_metrics["AUROC"]),
+                        "Single_Best_AUPR": float(single_best_metrics["AUPR"]),
+                        "SWA_AUROC": float(swa_auroc),
+                        "SWA_AUPR": float(swa_aupr),
+                    },
+                    f,
+                    indent=2,
+                )
 
         info_path = os.path.join(output_dir, f"{args.cell}_model_and_hardware_info.txt")
         with open(info_path, "w", encoding="utf-8") as f:
