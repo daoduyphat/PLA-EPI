@@ -4,7 +4,7 @@ EPINTLM Model DEC-5.2: LegNeXt-DEC5.2 (Proposal Rank 2: Epi-CrossGate Readout)
 Architecture Specification & Innovations:
 1. Base DEC-5 / DEC-5.1 Foundation (100% Retained):
    - Vocabulary-Fused D-LoRA Foundation Adapters (Rank 8, Alpha 16) on frozen Nucleotide Transformer embeddings.
-   - InceptionWideStem1D_M5 with multi-scale kernels [7, 15, 31], DualPoolingSE1D, and DropPath.
+   - InceptionWideStem1D_M5 with multi-scale kernels [7, 15, 31], DualPoolingSE1D, and DropPath1D.
    - BalancedEpigenomicEncoder with Pre-Norm residual self-attention and separate pool LayerNorms.
    - Full-Rank-16 Bilinear Attention Network (BAN) Core associative pooling.
    - InceptionNeXt2DBlock (48 dynamic contact channels) with GeMPool2d(p=3.0) and TopKContactGeometryEncoder2D.
@@ -35,29 +35,19 @@ Architecture Specification & Innovations:
 import itertools
 import math
 import os
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .epintlm import BCELossSafe, ImprovedAttention, _find_embedding_path
 
+
+# ---------------------------------------------------------------------------
 # Pretrained Foundation Embedding Loader
-def _find_embedding_path() -> str:
-    candidates = [
-        "nucleotide_transformer_6_kmer_embedding.npy",
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "nucleotide_transformer_6_kmer_embedding.npy"),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "nucleotide_transformer_6_kmer_embedding.npy"),
-        "/content/colab/nucleotide_transformer_6_kmer_embedding.npy",
-        "/content/nucleotide_transformer_6_kmer_embedding.npy",
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            return p
-    return "nucleotide_transformer_6_kmer_embedding.npy"
-
-
+# ---------------------------------------------------------------------------
 def load_base_embedding() -> torch.Tensor:
     p = _find_embedding_path()
     if os.path.exists(p):
@@ -81,7 +71,9 @@ def _register_contiguous_conv2d_grad_hooks(module: nn.Module) -> None:
                 m.weight._has_contig_hook = True
 
 
+# ---------------------------------------------------------------------------
 # Innovation 1: Decomposed Low-Rank Adaptation (D-LoRA) for DNA Embeddings
+# ---------------------------------------------------------------------------
 class DLoRAAdapter(nn.Module):
     """
     Decomposed Low-Rank Adaptation (D-LoRA) for Pretrained Foundation Embeddings:
@@ -131,7 +123,9 @@ class DLoRAAdapter(nn.Module):
         return F.embedding(input_ids, base_weight + delta_w)
 
 
+# ---------------------------------------------------------------------------
 # Biological Reverse-Complement Engine (D-3 Innovation)
+# ---------------------------------------------------------------------------
 class ReverseComplementEngine(nn.Module):
     """
     Biological Reverse-Complement (RC) Engine for 6-mer Nucleotide Transformer sequences.
@@ -168,22 +162,9 @@ class ReverseComplementEngine(nn.Module):
         return self.reverse_complement(seq_tensor)
 
 
-# Loss Functions — BCELossSafe & SmoothAsymmetricHardNegRankingLossDEC5_2
-class BCELossSafe(nn.Module):
-    """Numerically safe Binary Cross Entropy for AMP FP16."""
-    def forward(self, preds: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-        p = torch.clamp(preds.float().view(-1), min=1e-7, max=1.0 - 1e-7)
-        y = targets.float().view(-1)
-        device_type = preds.device.type if preds.is_cuda else "cpu"
-        if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
-            with torch.amp.autocast(device_type, enabled=False):
-                return F.binary_cross_entropy(p, y)
-        elif hasattr(torch.cuda, "amp"):
-            with torch.cuda.amp.autocast(enabled=False):
-                return F.binary_cross_entropy(p, y)
-        return F.binary_cross_entropy(p, y)
-
-
+# ---------------------------------------------------------------------------
+# Loss Function — SmoothAsymmetricHardNegRankingLossDEC5_2
+# ---------------------------------------------------------------------------
 def smooth_soft_clip(diff: torch.Tensor, tau0: float = 3.0, tau_max: float = 6.0) -> torch.Tensor:
     """
     C^1-continuous soft clip of the lower tail of pairwise logit differences:
@@ -285,31 +266,9 @@ class SmoothAsymmetricHardNegRankingLossDEC5_2(nn.Module):
             return loss_bce + self.lambda_rank * loss_rank + loss_logit
 
 
-# Alias for backward/research compatibility
-SmoothAsymmetricHardNegRankingLoss = SmoothAsymmetricHardNegRankingLossDEC5_2
-
-
-# Attention, Stochastic Depth & Dual-Pooling SE Components (1D & 2D)
-class ImprovedAttention(nn.Module):
-    """Multi-Head Attention with pre-LayerNorm and Dropout."""
-    def __init__(self, embed_dim: int = 64, num_heads: int = 8, dropout: float = 0.05):
-        super().__init__()
-        self.attn = nn.MultiheadAttention(embed_dim, num_heads, dropout=dropout, batch_first=False)
-        self.norm = nn.LayerNorm(embed_dim)
-        self.dropout = nn.Dropout(dropout)
-
-    def forward(
-        self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, need_weights: bool = False
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
-        q_norm = self.norm(q)
-        k_norm = self.norm(k)
-        v_norm = self.norm(v)
-        attn_out, attn_weights = self.attn(
-            q_norm, k_norm, v_norm, need_weights=need_weights, average_attn_weights=False
-        )
-        return self.dropout(attn_out), attn_weights
-
-
+# ---------------------------------------------------------------------------
+# Stochastic Depth & Dual-Pooling SE Components (1D & 2D)
+# ---------------------------------------------------------------------------
 class DropPath(nn.Module):
     """Stochastic Depth (DropPath) regularization per sample for N-D tensors (B, ...)."""
     def __init__(self, drop_prob: float = 0.10):
@@ -325,6 +284,10 @@ class DropPath(nn.Module):
         if keep_prob > 0.0:
             random_tensor.div_(keep_prob)
         return x * random_tensor
+
+
+DropPath1D = DropPath
+DropPath2D = DropPath
 
 
 class DualPoolingSE1D(nn.Module):
@@ -381,7 +344,9 @@ class DualPoolingSE2D(nn.Module):
         return x * gate
 
 
+# ---------------------------------------------------------------------------
 # 64-D Multi-Scale Token Mixer: InceptionDWConv1d
+# ---------------------------------------------------------------------------
 class InceptionDWConv1d(nn.Module):
     """
     64-D Multi-Scale Token Mixer (InceptionNeXt-1D).
@@ -417,7 +382,9 @@ class InceptionDWConv1d(nn.Module):
         )
 
 
+# ---------------------------------------------------------------------------
 # Stem: InceptionWideStem1D with Dual-Pooling SE (M-5 Innovation)
+# ---------------------------------------------------------------------------
 class InceptionWideStem1D_M5(nn.Module):
     """
     Multi-Scale Stem for Pretrained DNA Foundation Embeddings (M-5).
@@ -438,20 +405,9 @@ class InceptionWideStem1D_M5(nn.Module):
         hidden_dim = embed_dim * expansion  # 256
 
         # Stage 1: 1280-D Multi-Scale RepDW Scan (k=31, k=15, k=7)
-        self.dw_stem_k31 = nn.Conv1d(
-            in_channels, in_channels, kernel_size=31, padding=15, groups=in_channels, bias=True
-        )
-        self.bn_stem_k31 = nn.BatchNorm1d(in_channels)
-
-        self.dw_stem_k15 = nn.Conv1d(
-            in_channels, in_channels, kernel_size=15, padding=7, groups=in_channels, bias=True
-        )
-        self.bn_stem_k15 = nn.BatchNorm1d(in_channels)
-
-        self.dw_stem_k7 = nn.Conv1d(
-            in_channels, in_channels, kernel_size=7, padding=3, groups=in_channels, bias=True
-        )
-        self.bn_stem_k7 = nn.BatchNorm1d(in_channels)
+        self.dw_stem_k31, self.bn_stem_k31 = self._make_dw_bn(in_channels, 31)
+        self.dw_stem_k15, self.bn_stem_k15 = self._make_dw_bn(in_channels, 15)
+        self.dw_stem_k7, self.bn_stem_k7 = self._make_dw_bn(in_channels, 7)
 
         init_scales = torch.log(torch.tensor([0.5, 0.3, 0.2], dtype=torch.float32)).view(3, 1, 1)
         self.stem_scale_logits = nn.Parameter(init_scales.repeat(1, in_channels, 1))
@@ -478,12 +434,19 @@ class InceptionWideStem1D_M5(nn.Module):
             nn.BatchNorm1d(embed_dim),
         )
         self.layer_scale = nn.Parameter(torch.ones(1, embed_dim, 1) * 0.5)
-        self.drop_path = DropPath(drop_prob=drop_path)
+        self.drop_path = DropPath1D(drop_prob=drop_path)
 
         # Stage 4: Pooling and Normalization
         self.maxpool = nn.MaxPool1d(kernel_size=20, stride=20)
         self.bn_out = nn.BatchNorm1d(embed_dim)
         self.dropout = nn.Dropout(p=dropout)
+
+    @staticmethod
+    def _make_dw_bn(channels: int, kernel_size: int) -> Tuple[nn.Conv1d, nn.BatchNorm1d]:
+        return (
+            nn.Conv1d(channels, channels, kernel_size=kernel_size, padding=(kernel_size - 1) // 2, groups=channels, bias=True),
+            nn.BatchNorm1d(channels),
+        )
 
     @staticmethod
     def _fuse_conv_bn(conv: nn.Conv1d, bn: nn.BatchNorm1d) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -504,20 +467,20 @@ class InceptionWideStem1D_M5(nn.Module):
         if self.dw_stem_reparam is not None:
             return
 
-        w31, b31 = self._fuse_conv_bn(self.dw_stem_k31, self.bn_stem_k31)
-        w15, b15 = self._fuse_conv_bn(self.dw_stem_k15, self.bn_stem_k15)
-        w7, b7 = self._fuse_conv_bn(self.dw_stem_k7, self.bn_stem_k7)
-
-        w15_pad = F.pad(w15, (8, 8))
-        w7_pad = F.pad(w7, (12, 12))
-
         scales = F.softmax(self.stem_scale_logits, dim=0)
-        s31 = scales[0].view(-1, 1, 1)
-        s15 = scales[1].view(-1, 1, 1)
-        s7 = scales[2].view(-1, 1, 1)
-
-        w_final = s31 * w31 + s15 * w15_pad + s7 * w7_pad
-        b_final = scales[0].view(-1) * b31 + scales[1].view(-1) * b15 + scales[2].view(-1) * b7
+        branches = (
+            (self.dw_stem_k31, self.bn_stem_k31, 0),
+            (self.dw_stem_k15, self.bn_stem_k15, 8),
+            (self.dw_stem_k7, self.bn_stem_k7, 12),
+        )
+        w_final = 0
+        b_final = 0
+        for idx, (conv, bn, pad) in enumerate(branches):
+            w_b, b_b = self._fuse_conv_bn(conv, bn)
+            if pad > 0:
+                w_b = F.pad(w_b, (pad, pad))
+            w_final = w_final + scales[idx].view(-1, 1, 1) * w_b
+            b_final = b_final + scales[idx].view(-1) * b_b
 
         reparam_conv = nn.Conv1d(
             self.in_channels,
@@ -557,7 +520,9 @@ class InceptionWideStem1D_M5(nn.Module):
         return self.dropout(self.bn_out(pooled))
 
 
+# ---------------------------------------------------------------------------
 # DEC-5 (A): BalancedEpigenomicEncoder (Single Unified Class)
+# ---------------------------------------------------------------------------
 class BalancedEpigenomicEncoder(nn.Module):
     """
     DEC-5 Balanced Epigenomic Encoder:
@@ -578,16 +543,8 @@ class BalancedEpigenomicEncoder(nn.Module):
         self.norm_marks_pr = nn.LayerNorm(5)
 
         # 2. Cross-Mark Correlation Projection (MLP) on 5 marks
-        self.cross_mark_en = nn.Sequential(
-            nn.Linear(5, 16),
-            nn.SiLU(inplace=True),
-            nn.Linear(16, 5),
-        )
-        self.cross_mark_pr = nn.Sequential(
-            nn.Linear(5, 16),
-            nn.SiLU(inplace=True),
-            nn.Linear(16, 5),
-        )
+        self.cross_mark_en = self._make_cross_mark_mlp()
+        self.cross_mark_pr = self._make_cross_mark_mlp()
 
         # 3. 2D Depthwise Convolution across adjacent nucleosomes (bins x marks)
         self.dw_conv_en = nn.Conv2d(1, 1, kernel_size=3, padding=1, groups=1, bias=True)
@@ -623,43 +580,59 @@ class BalancedEpigenomicEncoder(nn.Module):
         self.norm_pool_en = nn.LayerNorm(embed_dim)
         self.norm_pool_pr = nn.LayerNorm(embed_dim)
 
+    @staticmethod
+    def _make_cross_mark_mlp() -> nn.Sequential:
+        return nn.Sequential(
+            nn.Linear(5, 16),
+            nn.SiLU(inplace=True),
+            nn.Linear(16, 5),
+        )
+
+    def _encode_branch(
+        self,
+        raw: torch.Tensor,
+        norm_marks: nn.LayerNorm,
+        cross_mark: nn.Module,
+        dw_conv: nn.Conv2d,
+        bn_conv: nn.BatchNorm2d,
+        proj: nn.Linear,
+        self_attn: ImprovedAttention,
+        norm_pool: nn.LayerNorm,
+    ) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+        cross = raw + cross_mark(norm_marks(raw))
+        x_2d = cross.unsqueeze(1)
+        spread = (x_2d + self.act_conv(bn_conv(dw_conv(x_2d)))).squeeze(1)
+        emb = proj(spread).transpose(0, 1)
+        att, w = self_attn(emb, emb, emb, need_weights=False)
+        ref = emb + att
+        pool = norm_pool(ref.mean(dim=0))
+        return ref, pool, w
+
     def forward(
         self, gene_data: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, Tuple[Optional[torch.Tensor], Optional[torch.Tensor]]]:
         B = gene_data.size(0)
 
         gene_data_log = torch.log1p(torch.clamp(gene_data, min=0.0))
         enh_raw = gene_data_log[:, :30].contiguous().view(B, 5, 6).transpose(1, 2).contiguous()
         pro_raw = gene_data_log[:, 30:55].contiguous().view(B, 5, 5).transpose(1, 2).contiguous()
 
-        # Residual cross-mark mixing: x = x + cross_mark(LN(x))
-        enh_cross = enh_raw + self.cross_mark_en(self.norm_marks_en(enh_raw))
-        pro_cross = pro_raw + self.cross_mark_pr(self.norm_marks_pr(pro_raw))
-
-        # 2D DW spreading across adjacent bins
-        enh_2d = enh_cross.unsqueeze(1)
-        enh_spread = (enh_2d + self.act_conv(self.bn_conv_en(self.dw_conv_en(enh_2d)))).squeeze(1)
-        pro_2d = pro_cross.unsqueeze(1)
-        pro_spread = (pro_2d + self.act_conv(self.bn_conv_pr(self.dw_conv_pr(pro_2d)))).squeeze(1)
-
-        e_emb = self.proj_en(enh_spread).transpose(0, 1)  # (6, B, 64)
-        p_emb = self.proj_pr(pro_spread).transpose(0, 1)  # (5, B, 64)
-
-        # Pre-Norm residual self-attention: x = x + attn(LN(x))
-        e_att, w_en = self.self_attn_en(e_emb, e_emb, e_emb)
-        p_att, w_pr = self.self_attn_pr(p_emb, p_emb, p_emb)
-        e_ref = e_emb + e_att
-        p_ref = p_emb + p_att
-
-        # Separate pool LayerNorms before the shared token projection
-        e_pool = self.norm_pool_en(e_ref.mean(dim=0))
-        p_pool = self.norm_pool_pr(p_ref.mean(dim=0))
+        e_ref, e_pool, w_en = self._encode_branch(
+            enh_raw, self.norm_marks_en, self.cross_mark_en,
+            self.dw_conv_en, self.bn_conv_en, self.proj_en, self.self_attn_en, self.norm_pool_en,
+        )
+        p_ref, p_pool, w_pr = self._encode_branch(
+            pro_raw, self.norm_marks_pr, self.cross_mark_pr,
+            self.dw_conv_pr, self.bn_conv_pr, self.proj_pr, self.self_attn_pr, self.norm_pool_pr,
+        )
         gene_token = self.pool_to_token(torch.cat([e_pool, p_pool], dim=-1)).unsqueeze(0)  # (1, B, 64)
 
         return gene_token, e_ref, p_ref, (w_en, w_pr)
 
 
+# ---------------------------------------------------------------------------
 # Bilinear Attention Core Engine (BAN from LegNeXt-D23)
+# ---------------------------------------------------------------------------
 class BilinearAttentionCore(nn.Module):
     """
     Low-Rank Bilinear Attention Network (BAN) Core Engine.
@@ -709,7 +682,9 @@ class BilinearAttentionCore(nn.Module):
         return f_ban, w_ban
 
 
+# ---------------------------------------------------------------------------
 # Generalized Mean Pooling (GeM) 2D
+# ---------------------------------------------------------------------------
 class GeMPool2d(nn.Module):
     """
     Generalized Mean Pooling (GeM) 2D:
@@ -727,13 +702,15 @@ class GeMPool2d(nn.Module):
         return pooled.clamp(min=self.eps).pow(1.0 / p).to(x.dtype)
 
 
+# ---------------------------------------------------------------------------
 # InceptionNeXt 2D Multi-Scale Contact Interaction Block (Fix 1D: momentum=0.05)
+# ---------------------------------------------------------------------------
 class InceptionNeXt2DBlock(nn.Module):
     """
     Multi-Scale 2D InceptionNeXt Interaction Block (DEC-4):
     - Splits 48-channel 2D interaction tensor into 3 banks of 16 channels (3x3, 5x5, 7x7).
     - Uses BatchNorm2d(momentum=0.05) on all BatchNorm2d layers for smooth running stats.
-    - Inverted Bottleneck expansion (48 -> 96 -> 48) with DualPoolingSE2D, LayerScale, and DropPath.
+    - Inverted Bottleneck expansion (48 -> 96 -> 48) with DualPoolingSE2D, LayerScale, and DropPath2D.
     """
     def __init__(self, in_channels: int = 48, expansion: int = 2, drop_path: float = 0.10):
         super().__init__()
@@ -758,7 +735,7 @@ class InceptionNeXt2DBlock(nn.Module):
             nn.BatchNorm2d(in_channels, momentum=0.05, track_running_stats=True),
         )
         self.layer_scale = nn.Parameter(torch.ones(1, in_channels, 1, 1) * 0.5)
-        self.drop_path = DropPath(drop_prob=drop_path)
+        self.drop_path = DropPath2D(drop_prob=drop_path)
         _register_contiguous_conv2d_grad_hooks(self)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -780,11 +757,9 @@ class InceptionNeXt2DBlock(nn.Module):
         return F.silu(x + self.drop_path(self.layer_scale * h_res))
 
 
-# Alias for specification compatibility
-Inception2DContactExtractor = InceptionNeXt2DBlock
-
-
+# ---------------------------------------------------------------------------
 # Top-K Contact Peak Geometry (Log-RBF + Energy Gate) & BoundedEnergyGatedFusion
+# ---------------------------------------------------------------------------
 class TopKContactGeometryEncoder2D(nn.Module):
     """
     2D Spatial Contact Peak Geometry Encoder (DEC-4 — Fix 1B):
@@ -862,7 +837,7 @@ class TopKContactGeometryEncoder2D(nn.Module):
         distances = torch.sqrt((diff ** 2).sum(dim=-1) + 1e-8)           # (B, K, K)
         d = distances.unsqueeze(-1)                                      # (B, K, K, 1)
         centers = self.rbf_centers.view(1, 1, 1, self.num_rbf)
-        widths = (torch.exp(self.log_rbf_widths) * 0.35).clamp(min=0.05, max=2.0).view(1, 1, 1, self.num_rbf)
+        widths = self.rbf_widths.view(1, 1, 1, self.num_rbf)
         rbf = torch.exp(-((d - centers) ** 2) / (2.0 * (widths ** 2)))   # (B, K, K, num_rbf)
 
         pair_weights = (peak_weights.unsqueeze(2) * peak_weights.unsqueeze(1)).unsqueeze(-1)  # (B, K, K, 1)
@@ -925,7 +900,9 @@ class BoundedEnergyGatedFusion(nn.Module):
         return z_contact
 
 
+# ---------------------------------------------------------------------------
 # Proposal Rank 2: EpiCrossGate (Lightweight Epigenetic Cross-Attention)
+# ---------------------------------------------------------------------------
 class EpiCrossGate(nn.Module):
     """
     Epi-CrossGate: Lightweight Epigenetic Cross-Attention Gating (Proposal Rank 2)
@@ -972,7 +949,9 @@ class EpiCrossGate(nn.Module):
         return z_epi_cross, w_attn
 
 
+# ---------------------------------------------------------------------------
 # Residual SwiGLU MLP Block
+# ---------------------------------------------------------------------------
 class SwiGLUBlock(nn.Module):
     """
     Residual SwiGLU MLP Block:
@@ -1009,7 +988,9 @@ class SwiGLUBlock(nn.Module):
         return self.res_proj(h if self.res_from_norm else x) + out
 
 
+# ---------------------------------------------------------------------------
 # Hybrid BAN-Guided 2D ContactNeXt Readout Head (DEC-5.2)
+# ---------------------------------------------------------------------------
 class HybridBANContactNeXtReadoutHead(nn.Module):
     """
     Hybrid BAN-Guided 2D ContactNeXt Readout Head (DEC-5.2):
@@ -1198,12 +1179,9 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
         }
 
 
-# Aliases for backward/research compatibility
-CrossModalReadoutHead = HybridBANContactNeXtReadoutHead
-MSContactNeXtReadoutHead = HybridBANContactNeXtReadoutHead
-
-
+# ---------------------------------------------------------------------------
 # Unified Architecture: LegNeXt-DEC5.2
+# ---------------------------------------------------------------------------
 class LegNeXt_DEC5_2(nn.Module):
     """
     Model DEC-5.2: LegNeXt-DEC5.2 (Epi-CrossGate Readout + SmoothAsymmetricHardNegRankingLossDEC5_2)
@@ -1345,10 +1323,10 @@ class LegNeXt_DEC5_2(nn.Module):
         p_gru, _ = self.gru2(p_stem)  # (99, B, 64)
 
         # 5. Self & Cross Attention + Post-Attention LN Fix
-        e_self, w_e_self = self.self_attn_en(e_gru, e_gru, e_gru)
-        p_self, w_p_self = self.self_attn_pr(p_gru, p_gru, p_gru)
-        e_cross, w_e_cross = self.cross_attn_en(e_gru, p_gru, p_gru)
-        p_cross, w_p_cross = self.cross_attn_pr(p_gru, e_gru, e_gru)
+        e_self, w_e_self = self.self_attn_en(e_gru, e_gru, e_gru, need_weights=False)
+        p_self, w_p_self = self.self_attn_pr(p_gru, p_gru, p_gru, need_weights=False)
+        e_cross, w_e_cross = self.cross_attn_en(e_gru, p_gru, p_gru, need_weights=False)
+        p_cross, w_p_cross = self.cross_attn_pr(p_gru, e_gru, e_gru, need_weights=False)
 
         e_rep = self.norm_e_rep(e_gru + e_self + e_cross)  # (149, B, 64)
         p_rep = self.norm_p_rep(p_gru + p_self + p_cross)  # (99, B, 64)
@@ -1438,6 +1416,100 @@ class LegNeXt_DEC5_2(nn.Module):
                 return probs, attn_dict
             else:
                 return self.forward_single(enhancer_ids, promoter_ids, gene_data)
+
+
+def build_dec5_param_groups(
+    model: nn.Module,
+    base_lr: float,
+    weight_decay: float = 1e-3,
+    emb_lr: Optional[float] = None,
+    emb_lr_ratio: float = 0.35,
+    include_epi_cross_gate_no_decay: bool = False,
+    verbose: bool = False,
+) -> List[Dict]:
+    """
+    Parameter-Group Partitioning for LegNeXt-DEC5.2:
+    1. Backbone Group (decay_params): lr = base_lr, weight_decay = weight_decay
+    2. Fragile / Gate / Norm Group (no_decay_params): lr = base_lr, weight_decay = 0.0
+    3. Pretrained Token Embedding Group (emb_params): lr = effective_emb_lr, weight_decay = 0.0
+    """
+    effective_emb_lr = emb_lr if emb_lr is not None else base_lr * emb_lr_ratio
+    base_no_decay = [
+        "ban_2d_scale",
+        "log_rbf_widths",
+        "rbf_centers",
+        "gem_p",
+        "gem_pool.p_",
+        "layer_scale",
+        "stem_scale",
+        "channel_scale",
+        "energy_gate",
+        "geom_scale",
+        "log_sigma",
+        "log_eps",
+        "logit_tau",
+        "raw_tau_",
+        "dustbin",
+        "radial_",
+        "saliency_",
+    ]
+    if include_epi_cross_gate_no_decay:
+        base_no_decay.append("epi_cross_gate")
+    no_decay_substrings = tuple(base_no_decay)
+
+    norm_module_types = (
+        nn.BatchNorm1d,
+        nn.BatchNorm2d,
+        nn.BatchNorm3d,
+        nn.SyncBatchNorm,
+        nn.LayerNorm,
+        nn.GroupNorm,
+        nn.InstanceNorm1d,
+        nn.InstanceNorm2d,
+        nn.InstanceNorm3d,
+        nn.LocalResponseNorm,
+    )
+    if hasattr(nn, "RMSNorm"):
+        norm_module_types = norm_module_types + (nn.RMSNorm,)
+    norm_param_ids = {
+        id(p)
+        for mod in model.modules()
+        if isinstance(mod, norm_module_types) or "RMSNorm" in type(mod).__name__
+        for p in mod.parameters(recurse=False)
+    }
+
+    decay_params, no_decay_params, emb_params = [], [], []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if "embedding" in name:
+            emb_params.append(param)
+        elif (
+            param.ndim <= 1
+            or (param.squeeze().ndim <= 1 and not name.endswith(".weight"))
+            or id(param) in norm_param_ids
+            or name == "bias"
+            or name.endswith(".bias")
+            or name.endswith(".in_proj_bias")
+            or any(sub in name for sub in no_decay_substrings)
+        ):
+            no_decay_params.append(param)
+        else:
+            decay_params.append(param)
+
+    groups = [
+        {"params": decay_params, "lr": base_lr, "weight_decay": weight_decay, "name": "backbone_decay"},
+        {"params": no_decay_params, "lr": base_lr, "weight_decay": 0.0, "name": "fragile_no_decay"},
+    ]
+    if emb_params:
+        groups.append({"params": emb_params, "lr": effective_emb_lr, "weight_decay": 0.0, "name": "embedding_no_decay"})
+
+    if verbose:
+        print(f"[DEC-5 OPTIMIZER] Group 0 (Backbone Decay, WD={weight_decay}): {sum(p.numel() for p in decay_params):,} params ({len(decay_params)} tensors, LR={base_lr:.6e})")
+        print(f"[DEC-5 OPTIMIZER] Group 1 (No-Decay Fragile/Norms/Biases, WD=0.0): {sum(p.numel() for p in no_decay_params):,} params ({len(no_decay_params)} tensors, LR={base_lr:.6e})")
+        if emb_params:
+            print(f"[DEC-5 OPTIMIZER] Group 2 (Pretrained Embeddings, WD=0.0): {sum(p.numel() for p in emb_params):,} params ({len(emb_params)} tensors, LR={effective_emb_lr:.6e})")
+    return groups
 
 
 def build_legnext_dec5_2(**kwargs) -> LegNeXt_DEC5_2:

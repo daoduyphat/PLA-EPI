@@ -3,7 +3,6 @@ from torch.utils.data import Dataset, DataLoader
 import itertools
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
-import itertools
 
 class SeqGenDataset(Dataset):
     def __init__(self, enhancer_ids, promoter_ids, gene_data_all, labels):

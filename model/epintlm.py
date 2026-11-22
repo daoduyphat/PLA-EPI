@@ -1,26 +1,26 @@
 
-from torch import nn
-import torch
-import numpy as np
-
-
-
 import os
 
-def _find_embedding_path():
+import numpy as np
+import torch
+from torch import nn
+
+
+def _find_embedding_path() -> str:
     candidates = [
-        'nucleotide_transformer_6_kmer_embedding.npy',
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'nucleotide_transformer_6_kmer_embedding.npy'),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), 'nucleotide_transformer_6_kmer_embedding.npy'),
-        '/content/colab/nucleotide_transformer_6_kmer_embedding.npy',
-        '/content/nucleotide_transformer_6_kmer_embedding.npy',
+        "nucleotide_transformer_6_kmer_embedding.npy",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "nucleotide_transformer_6_kmer_embedding.npy"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "nucleotide_transformer_6_kmer_embedding.npy"),
+        "/content/colab/nucleotide_transformer_6_kmer_embedding.npy",
+        "/content/nucleotide_transformer_6_kmer_embedding.npy",
     ]
     for p in candidates:
         if os.path.exists(p):
             return p
-    return 'nucleotide_transformer_6_kmer_embedding.npy'
+    return "nucleotide_transformer_6_kmer_embedding.npy"
 
-def _load_embedding_matrix():
+
+def _load_embedding_matrix() -> torch.Tensor:
     emb_path = _find_embedding_path()
     if not os.path.exists(emb_path):
         raise FileNotFoundError(
@@ -45,50 +45,46 @@ class ImprovedAttention(nn.Module):
         q_norm = self.norm(q)
         k_norm = self.norm(k)
         v_norm = self.norm(v)
-        attn_out, attn_weights = self.attn(q_norm, k_norm, v_norm, need_weights=need_weights, average_attn_weights = False)
+        attn_out, attn_weights = self.attn(
+            q_norm, k_norm, v_norm, need_weights=need_weights, average_attn_weights=False
+        )
         return self.dropout(attn_out), attn_weights
 
 
 class BCELossSafe(nn.Module):
+    """Numerically safe Binary Cross Entropy for AMP FP16."""
+
     def forward(self, preds: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         p = torch.clamp(preds.float().view(-1), min=1e-7, max=1.0 - 1e-7)
         y = targets.float().view(-1)
-        device_type = preds.device.type if preds.is_cuda else "cpu"
-        if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
-            with torch.amp.autocast(device_type, enabled=False):
-                return nn.functional.binary_cross_entropy(p, y)
-        elif hasattr(torch.cuda, "amp"):
-            with torch.cuda.amp.autocast(enabled=False):
-                return nn.functional.binary_cross_entropy(p, y)
-        return nn.functional.binary_cross_entropy(p, y)
+        with torch.autocast(device_type=preds.device.type, enabled=False):
+            return nn.functional.binary_cross_entropy(p, y)
+
+
+def _make_seq_encoder() -> nn.Sequential:
+    return nn.Sequential(
+        nn.Conv1d(in_channels=1280, out_channels=64, kernel_size=40),
+        nn.ReLU(),
+        nn.MaxPool1d(kernel_size=20, stride=20),
+        nn.BatchNorm1d(64),
+        nn.Dropout(p=0.5),
+    )
 
 
 class EPINTLM(nn.Module):
     def __init__(self):
         super().__init__()
 
-        #embedding
+        # Embedding
         embedding_matrix = _load_embedding_matrix()
         self.embedding_en = nn.Embedding(4097, 1280)
         self.embedding_pr = nn.Embedding(4097, 1280)
 
-        self.embedding_en.weight = nn.Parameter(embedding_matrix, requires_grad = False)
-        self.embedding_pr.weight = nn.Parameter(embedding_matrix, requires_grad = False)
+        self.embedding_en.weight = nn.Parameter(embedding_matrix, requires_grad=False)
+        self.embedding_pr.weight = nn.Parameter(embedding_matrix, requires_grad=False)
 
-        
-        self.enhancer_sequential = nn.Sequential(nn.Conv1d(in_channels=1280, out_channels=64, kernel_size=40),
-                                                 nn.ReLU(),
-                                                 nn.MaxPool1d(kernel_size=20, stride=20),
-                                                 nn.BatchNorm1d(64),
-                                                 nn.Dropout(p=0.5)
-                                                 )
-        self.promoter_sequential = nn.Sequential(nn.Conv1d(in_channels=1280, out_channels=64, kernel_size=40),
-                                                 nn.ReLU(),
-                                                 nn.MaxPool1d(kernel_size=20, stride=20),
-                                                 nn.BatchNorm1d(64),
-                                                 nn.Dropout(p=0.5)
-                                                 )
-        
+        self.enhancer_sequential = _make_seq_encoder()
+        self.promoter_sequential = _make_seq_encoder()
 
         self.linear_layer = nn.Linear(55, 64)
         self.gru1 = nn.GRU(input_size=64, hidden_size=32, bidirectional=True, num_layers=2)
@@ -100,20 +96,19 @@ class EPINTLM(nn.Module):
         self.self_attn_cr_en = ImprovedAttention(embed_dim=64, num_heads=8)
         self.self_attn_cr_pr = ImprovedAttention(embed_dim=64, num_heads=8)
 
-        self.self_attn_gen= ImprovedAttention(embed_dim=64, num_heads=8)
+        self.self_attn_gen = ImprovedAttention(embed_dim=64, num_heads=8)
 
-
-        
         self.layer_norm = nn.LayerNorm(1280)
         self.batchnorm1d = nn.BatchNorm1d(64)
         self.dropout = nn.Dropout(p=0.5)
 
-        self.fc = nn.Sequential(nn.Linear(245 * 64, 128),
-                                nn.BatchNorm1d(128),
-                                nn.ReLU(),
-                               nn.Dropout(p=0.5),
-                               nn.Linear(128, 1)      
-               )
+        self.fc = nn.Sequential(
+            nn.Linear(245 * 64, 128),
+            nn.BatchNorm1d(128),
+            nn.ReLU(),
+            nn.Dropout(p=0.5),
+            nn.Linear(128, 1),
+        )
         self.criterion = BCELossSafe()
 
         

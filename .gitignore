@@ -2,40 +2,37 @@
 __pycache__/
 *.py[cod]
 *$py.class
-*.egg-info/
-.installed.cfg
-*.egg
-.pytest_cache/
 
-# Datasets, epigenetic features, outputs, checkpoints, and logs
-data/
-dataset/
-epigenetic_features/
-outputs/
-checkpoints/
-logs/
-*.log
+# IDE & Editor configs
+.vscode/
+.idea/
+.cadence/
 
-# Model weights, arrays, genomic sequences, and archives
+# PyTorch checkpoints, embeddings, and large binaries
 *.pt
 *.pth
-*.ckpt
 *.npy
-*.npz
-*.fasta
-*.fa
+*.2bit
 *.zip
-*.tar.gz
+*.tar
+*.gz
 
-# Credentials, API tokens, and environment files
+# Documents & reports
+*.pdf
+*.docx
+
+# Datasets and training outputs
+dataset/
+data/
+epigenetic_data/
+epigenetic_features/
+outputs/
+EPINTLM_Checkpoints/
+
+# Kaggle / Colab / temporary run directories
 api_kaggle/
-.env
-*.key
-token.json
-
-# IDE, OS, and tooling artifacts
-.idea/
-.vscode/
-.cadence/
-.DS_Store
-Thumbs.db
+kaggle_cli_out/
+kaggle_error_log/
+kaggle_log_dir/
+kaggle_run*/
+scratch/

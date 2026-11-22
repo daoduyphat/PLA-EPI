@@ -9,6 +9,7 @@ Implements an online EMA tracking model with:
 """
 
 from copy import deepcopy
+import itertools
 from typing import Any, Dict, Optional
 import torch
 import torch.nn as nn
@@ -29,7 +30,6 @@ class ModelEMA:
         decay: float = 0.999,
         device: Optional[torch.device] = None,
     ):
-        super().__init__()
         raw_m = model.module if hasattr(model, "module") else model
         self.ema_model = deepcopy(raw_m)
         self.ema_model.eval()
@@ -67,19 +67,16 @@ class ModelEMA:
 
         raw_m = model.module if hasattr(model, "module") else model
 
-        # Update model parameters
-        for ema_p, m_p in zip(self.ema_model.parameters(), raw_m.parameters()):
-            if ema_p.dtype.is_floating_point:
-                ema_p.mul_(d).add_(m_p.data.to(device=ema_p.device, dtype=ema_p.dtype), alpha=1.0 - d)
+        # Update model parameters and buffers uniformly
+        for ema_t, m_t in zip(
+            itertools.chain(self.ema_model.parameters(), self.ema_model.buffers()),
+            itertools.chain(raw_m.parameters(), raw_m.buffers()),
+        ):
+            src = m_t.data.to(device=ema_t.device, dtype=ema_t.dtype)
+            if ema_t.dtype.is_floating_point:
+                ema_t.mul_(d).add_(src, alpha=1.0 - d)
             else:
-                ema_p.copy_(m_p.data)
-
-        # Smooth floating-point buffers (e.g. BatchNorm running_mean, running_var); copy integer buffers directly
-        for ema_b, m_b in zip(self.ema_model.buffers(), raw_m.buffers()):
-            if ema_b.dtype.is_floating_point:
-                ema_b.mul_(d).add_(m_b.data.to(device=ema_b.device, dtype=ema_b.dtype), alpha=1.0 - d)
-            else:
-                ema_b.copy_(m_b.data.to(device=ema_b.device, dtype=ema_b.dtype))
+                ema_t.copy_(src)
 
     def state_dict(self) -> Dict[str, Any]:
         """Serialize EMA state."""
