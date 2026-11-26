@@ -1,35 +1,20 @@
 """
-EPINTLM Model DEC-5.2: LegNeXt-DEC5.2 (Proposal Rank 2: Epi-CrossGate Readout)
-=============================================================================
-Architecture Specification & Innovations:
-1. Base DEC-5 / DEC-5.1 Foundation (100% Retained):
+EPI-Path: Epigenomic & Locus-Geometry Path Model for Enhancer-Promoter Interactions
+===================================================================================
+Unified architecture combining:
+1. Multi-Scale DNA & Epigenomic Backbone (LegNeXt-DEC5.2):
    - Vocabulary-Fused D-LoRA Foundation Adapters (Rank 8, Alpha 16) on frozen Nucleotide Transformer embeddings.
    - InceptionWideStem1D_M5 with multi-scale kernels [7, 15, 31], DualPoolingSE1D, and DropPath1D.
    - BalancedEpigenomicEncoder with Pre-Norm residual self-attention and separate pool LayerNorms.
    - Full-Rank-16 Bilinear Attention Network (BAN) Core associative pooling.
    - InceptionNeXt2DBlock (48 dynamic contact channels) with GeMPool2d(p=3.0) and TopKContactGeometryEncoder2D.
    - BoundedEnergyGatedFusion bounded strictly in [0.85, 1.15].
-   - 100% clean, unpolluted 2D contact map m_2d (NO FiLM injection into 2D map).
-2. Proposal Rank 2: Epi-CrossGate Readout Head:
-   - Extracts high-resolution spatial bin representations `enh_bins` (6, B, 64) and `pro_bins` (5, B, 64)
-     from BalancedEpigenomicEncoder.
-   - Concatenates along sequence dimension: `epi_bins` in R^{B, 11, 64}.
-   - Applies dedicated cross-attention mechanism (`EpiCrossGate`):
-       * Query: LayerNorm(z_contact).unsqueeze(1) in R^{B, 1, 48}
-       * Key/Value: proj_epi(LayerNorm(epi_bins)) in R^{B, 11, 48}
-       * MultiheadAttention(embed_dim=48, num_heads=4, dropout=0.1, batch_first=True) -> attn_out (B, 48)
-       * Gated Modulation: gate = Sigmoid(Linear(48, 48)(attn_out))
-       * Modulated cross-feature: z_epi_cross = LayerNorm(z_contact * gate + 0.2 * attn_out) (B, 48)
-   - Replaces the scalar gene token gate `z_gated` in the SwiGLU 352-D Highway:
-       `fused = torch.cat([z_contact, z_epi_cross, f_ban, f_ban_gated, g, z_cls], dim=-1)` (B, 352)
-3. SmoothAsymmetricHardNegRankingLossDEC5_2 with Logit-L2 Regularization (lambda=1e-4):
-   - Golden parameters: pos_weight=1.0, lambda_hard_neg=0.25, gamma_neg=1.5, margin=1.0, temp=0.5,
-     tau0=3.0, tau_max=6.0, lambda_rank=0.15, logit_reg=1e-4 (0.0001).
-4. Budgets:
-   - Total Trainable Parameters: exactly 1,133,028 (< 1.5M budget).
-   - Total Model Parameters: exactly 11,621,348 (< 12.0M budget).
-   - Single-Pass Evaluation FLOPs: ~2.8827 GFLOPs (< 3.0 GFLOPs budget).
-   - Dual-Pass RC Consensus FLOPs: ~5.7654 GFLOPs.
+   - EpiCrossGate Readout Head with SwiGLU 352-D Highway.
+2. EPI-Path Locus-Geometry Extension (67-D Leakage-Free 500bp Chromatin + Coordinate Features):
+   - LocusGeometryEncoder: 16-dim Gaussian RBF over log1p(abs_dist) + 67-dim locus/chromatin features -> 64-D z_locus.
+   - LocusGeoReadoutHead: zero-init residual conditioning on 2D contact projections, z_cls, z_contact,
+     and expanded SwiGLU fusion (352 + 64 = 416-D).
+3. SmoothAsymmetricHardNegRankingLoss with Logit-L2 Regularization (lambda=1e-4).
 """
 
 import itertools
@@ -264,6 +249,9 @@ class SmoothAsymmetricHardNegRankingLossDEC5_2(nn.Module):
                 loss_logit = z.sum() * 0.0
             loss_rank = self.rank_term(z, y)
             return loss_bce + self.lambda_rank * loss_rank + loss_logit
+
+
+SmoothAsymmetricHardNegRankingLoss = SmoothAsymmetricHardNegRankingLossDEC5_2
 
 
 # ---------------------------------------------------------------------------
@@ -1418,6 +1406,410 @@ class LegNeXt_DEC5_2(nn.Module):
                 return self.forward_single(enhancer_ids, promoter_ids, gene_data)
 
 
+# ---------------------------------------------------------------------------
+# EPI-Path Locus-Geometry Components & Unified EPIPath Model
+# ---------------------------------------------------------------------------
+class LocusGeometryEncoder(nn.Module):
+    """
+    Encodes genomic distance (16-dim Gaussian RBF over log1p(abs_dist))
+    concatenated with locus competition + intervening 500bp chromatin features
+    (default 67-D -> 16 + 67 = 83-D) -> LayerNorm -> Linear -> SiLU -> Dropout -> Linear(64).
+    """
+
+    def __init__(
+        self,
+        num_locus_feats: int = 67,
+        num_rbf: int = 16,
+        out_dim: int = 64,
+        dropout: float = 0.15,
+    ):
+        super().__init__()
+        self.num_locus_feats = num_locus_feats
+        self.num_rbf = num_rbf
+        self.out_dim = out_dim
+
+        d_min = math.log1p(5e3)
+        d_max = math.log1p(2e6)
+        centers = torch.linspace(d_min, d_max, num_rbf, dtype=torch.float32)
+        spacing = (d_max - d_min) / max(num_rbf - 1, 1)
+        self.register_buffer("rbf_centers", centers, persistent=True)
+        self.log_sigma = nn.Parameter(torch.full((num_rbf,), math.log(spacing), dtype=torch.float32))
+
+        in_dim = num_rbf + num_locus_feats
+        self.net = nn.Sequential(
+            nn.LayerNorm(in_dim),
+            nn.Linear(in_dim, out_dim),
+            nn.SiLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(out_dim, out_dim),
+        )
+
+    def forward(self, locus_feats: torch.Tensor) -> torch.Tensor:
+        feats_fp32 = torch.nan_to_num(locus_feats.float(), nan=0.0, posinf=50.0, neginf=-50.0)
+        log_dist = feats_fp32[:, 0:1]
+        sigma = torch.exp(self.log_sigma.clamp(min=-7.0, max=2.5)).clamp(min=1e-3, max=10.0).unsqueeze(0)
+        rbf = torch.exp(-0.5 * ((log_dist - self.rbf_centers.unsqueeze(0)) / sigma) ** 2)
+        combined = torch.cat([rbf, feats_fp32], dim=-1).to(dtype=self.net[0].weight.dtype)
+        return self.net(combined)
+
+
+class LocusGeoReadoutHead(HybridBANContactNeXtReadoutHead):
+    """
+    Extends HybridBANContactNeXtReadoutHead with locus-geometry conditioning:
+      - Adds a 16-D spatial bias from z_locus to the 2D contact projections (e_16, p_16)
+      - Adds residual biases from z_locus to z_cls (64-D) and z_contact (48-D)
+      - Appends z_locus (64-D) directly into the unified SwiGLU fusion (352 + 64 = 416-D)
+    """
+
+    def __init__(
+        self,
+        embed_dim: int = 64,
+        num_heads: int = 4,
+        ban_rank: int = 16,
+        drop_path: float = 0.10,
+        gem_p: float = 3.0,
+        locus_dim: int = 64,
+    ):
+        super().__init__(
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            ban_rank=ban_rank,
+            drop_path=drop_path,
+            gem_p=gem_p,
+        )
+        self.locus_to_16 = nn.Linear(locus_dim, 16)
+        self.locus_to_cls = nn.Linear(locus_dim, embed_dim)
+        self.locus_to_contact = nn.Linear(locus_dim, 48)
+
+        nn.init.zeros_(self.locus_to_16.weight)
+        nn.init.zeros_(self.locus_to_16.bias)
+        nn.init.zeros_(self.locus_to_cls.weight)
+        nn.init.zeros_(self.locus_to_cls.bias)
+        nn.init.zeros_(self.locus_to_contact.weight)
+        nn.init.zeros_(self.locus_to_contact.bias)
+
+        self.swiglu1 = SwiGLUBlock(
+            in_features=352 + locus_dim,
+            hidden_features=224,
+            out_features=128,
+            dropout=0.2,
+            res_from_norm=True,
+        )
+        _register_contiguous_conv2d_grad_hooks(self)
+
+    def forward(
+        self,
+        stacked_norm: torch.Tensor,
+        e_rep: torch.Tensor,
+        p_rep: torch.Tensor,
+        gene_token: torch.Tensor,
+        enh_bins: Optional[torch.Tensor] = None,
+        pro_bins: Optional[torch.Tensor] = None,
+        epi_bins: Optional[torch.Tensor] = None,
+        z_locus: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+        B = stacked_norm.size(1)
+        if z_locus is None:
+            z_locus = torch.zeros(
+                (B, self.locus_to_16.in_features),
+                device=stacked_norm.device,
+                dtype=stacked_norm.dtype,
+            )
+
+        q_cls = self.cls_global.expand(-1, B, -1)
+        attn_cls, w_readout = self.cross_attn_global(query=q_cls, key=stacked_norm, value=stacked_norm)
+        z_cls = self.norm_global(q_cls + attn_cls).squeeze(0) + self.locus_to_cls(z_locus)
+        logit_global = self.head_global(z_cls)
+
+        u = e_rep.transpose(0, 1).contiguous()
+        v = p_rep.transpose(0, 1).contiguous()
+        g = gene_token.squeeze(0)
+
+        f_ban, w_ban = self.ban(u, v)
+        f_ban_gated = f_ban * self.gate_ban(g)
+
+        locus_16 = self.locus_to_16(z_locus).unsqueeze(1)
+        e_16 = self.proj_e(u) + locus_16
+        p_16 = self.proj_p(v) + locus_16
+
+        e_ch = e_16.transpose(1, 2).unsqueeze(-1)
+        p_ch = p_16.transpose(1, 2).unsqueeze(-2)
+
+        m_2d = torch.cat([
+            e_ch * p_ch,
+            torch.abs(e_ch - p_ch),
+            0.5 * (e_ch + p_ch),
+        ], dim=1)
+
+        w_ban_norm = (w_ban * float(u.size(1) * v.size(1))).contiguous()
+        m_2d = (m_2d + self.ban_2d_scale * self.ban_2d_proj(w_ban_norm)).contiguous()
+
+        m_refined = self.inception_2d(m_2d)
+        z_gem = self.gem_pool(m_refined)
+        z_geom = self.contact_geometry(m_refined)
+        z_contact, energy_factor = self.contact_fusion(z_gem, z_geom, return_factor=True)
+        z_contact = z_contact + self.locus_to_contact(z_locus)
+
+        if epi_bins is None:
+            if enh_bins is not None and pro_bins is not None:
+                e_b = enh_bins.transpose(0, 1) if enh_bins.dim() == 3 and enh_bins.size(0) == 6 else enh_bins
+                p_b = pro_bins.transpose(0, 1) if pro_bins.dim() == 3 and pro_bins.size(0) == 5 else pro_bins
+                epi_bins = torch.cat([e_b, p_b], dim=1)
+            else:
+                epi_bins = gene_token.transpose(0, 1).repeat(1, 11, 1)
+
+        z_epi_cross, w_epi_cross = self.epi_cross_gate(z_contact, epi_bins)
+
+        fused = torch.cat([z_contact, z_epi_cross, f_ban, f_ban_gated, g, z_cls, z_locus], dim=-1)
+        h1 = self.swiglu1(fused)
+        h2 = self.swiglu2(h1)
+        h_norm = self.norm_final(h2)
+
+        logit_contact = torch.stack(
+            [self.out_contact(drop(h_norm)) for drop in self.ms_dropouts], dim=0
+        ).mean(dim=0)
+
+        logits_fp32 = 0.5 * logit_global.float() + 0.5 * logit_contact.float()
+        probs = torch.sigmoid(logits_fp32)
+
+        gem_p_val = self.gem_pool.p.detach() if self.gem_pool.learnable else torch.tensor(float(self.gem_pool.p))
+
+        return probs, {
+            "logits_fp32": logits_fp32,
+            "w_readout": w_readout.detach(),
+            "w_ban": w_ban.detach(),
+            "w_contact_map": m_refined.mean(dim=1).detach(),
+            "w_contact_raw": m_2d.mean(dim=1).detach(),
+            "gem_p": gem_p_val,
+            "energy_factor": energy_factor.detach(),
+            "w_epi_cross": w_epi_cross.detach() if w_epi_cross is not None else None,
+        }
+
+
+def _resolve_locus_feats_tensor(
+    batch_size: int,
+    device: torch.device,
+    dist_data: Optional[torch.Tensor],
+    locus_feats: Optional[torch.Tensor],
+    num_locus_feats: int = 67,
+) -> torch.Tensor:
+    if locus_feats is not None:
+        if locus_feats.ndim == 1:
+            locus_feats = locus_feats.unsqueeze(0)
+        if locus_feats.size(-1) != num_locus_feats:
+            raise ValueError(
+                f"Expected locus_feats with last dim {num_locus_feats}, got shape {tuple(locus_feats.shape)}"
+            )
+        return locus_feats
+    feats = torch.zeros((batch_size, num_locus_feats), device=device, dtype=torch.float32)
+    if dist_data is not None:
+        d = torch.nan_to_num(dist_data.float().reshape(batch_size), nan=0.0, posinf=1e9, neginf=-1e9)
+        abs_log = torch.log1p(d.abs())
+        feats[:, 0] = abs_log
+        if num_locus_feats > 1:
+            feats[:, 1] = torch.sign(d) * abs_log
+    return feats
+
+
+class EPIPath(LegNeXt_DEC5_2):
+    """
+    EPI-Path: LegNeXt-DEC5.2 backbone augmented with Genomic Distance RBF +
+    67-D leakage-free locus competition & 500bp intervening chromatin encoder.
+    """
+
+    def __init__(
+        self,
+        embed_dim: int = 64,
+        stem_kernel_size: int = 31,
+        num_heads: int = 8,
+        expansion: int = 4,
+        stem_dropout: float = 0.45,
+        attn_dropout: float = 0.05,
+        drop_path: float = 0.10,
+        readout_heads: int = 4,
+        ban_rank: int = 16,
+        rc_prob: float = 0.5,
+        rc_inference: bool = True,
+        gem_p: float = 3.0,
+        lora_rank: int = 8,
+        lora_alpha: float = 16.0,
+        lora_dropout: float = 0.05,
+        locus_dim: int = 67,
+    ):
+        super().__init__(
+            embed_dim=embed_dim,
+            stem_kernel_size=stem_kernel_size,
+            num_heads=num_heads,
+            expansion=expansion,
+            stem_dropout=stem_dropout,
+            attn_dropout=attn_dropout,
+            drop_path=drop_path,
+            readout_heads=readout_heads,
+            ban_rank=ban_rank,
+            rc_prob=rc_prob,
+            rc_inference=rc_inference,
+            gem_p=gem_p,
+            lora_rank=lora_rank,
+            lora_alpha=lora_alpha,
+            lora_dropout=lora_dropout,
+        )
+        self.uses_genomic_distance = True
+        self.uses_locus_features = True
+        self.locus_dim = int(locus_dim)
+
+        self.locus_encoder = LocusGeometryEncoder(
+            num_locus_feats=self.locus_dim,
+            num_rbf=16,
+            out_dim=embed_dim,
+            dropout=0.15,
+        )
+        self.readout_head = LocusGeoReadoutHead(
+            embed_dim=embed_dim,
+            num_heads=readout_heads,
+            ban_rank=ban_rank,
+            drop_path=drop_path,
+            gem_p=gem_p,
+            locus_dim=embed_dim,
+        )
+
+    def _resolve_locus_feats(
+        self,
+        batch_size: int,
+        device: torch.device,
+        dist_data: Optional[torch.Tensor],
+        locus_feats: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        return _resolve_locus_feats_tensor(
+            batch_size, device, dist_data, locus_feats, num_locus_feats=self.locus_dim
+        )
+
+    def forward_single(
+        self,
+        e_ids: torch.Tensor,
+        p_ids: torch.Tensor,
+        gene_data: torch.Tensor,
+        dist_data: Optional[torch.Tensor] = None,
+        locus_feats: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+        emb_en = self.lora_en.forward_fused(e_ids, self.embedding_en.weight)
+        emb_pr = self.lora_pr.forward_fused(p_ids, self.embedding_pr.weight)
+        e_emb = emb_en.permute(0, 2, 1)
+        p_emb = emb_pr.permute(0, 2, 1)
+
+        gene_token, enh_bins, pro_bins, epi_weights = self.epi_encoder(gene_data)
+
+        e_stem = self.enhancer_stem(e_emb).permute(2, 0, 1)
+        p_stem = self.promoter_stem(p_emb).permute(2, 0, 1)
+
+        e_gru, _ = self.gru1(e_stem)
+        p_gru, _ = self.gru2(p_stem)
+
+        e_self, w_e_self = self.self_attn_en(e_gru, e_gru, e_gru, need_weights=False)
+        p_self, w_p_self = self.self_attn_pr(p_gru, p_gru, p_gru, need_weights=False)
+        e_cross, w_e_cross = self.cross_attn_en(e_gru, p_gru, p_gru, need_weights=False)
+        p_cross, w_p_cross = self.cross_attn_pr(p_gru, e_gru, e_gru, need_weights=False)
+
+        e_rep = self.norm_e_rep(e_gru + e_self + e_cross)
+        p_rep = self.norm_p_rep(p_gru + p_self + p_cross)
+
+        stacked = torch.cat([e_rep, p_rep, gene_token], dim=0)
+        stacked_norm = self.norm_stacked(stacked)
+
+        resolved_locus = self._resolve_locus_feats(
+            e_ids.size(0), e_ids.device, dist_data, locus_feats
+        )
+        z_locus = self.locus_encoder(resolved_locus)
+
+        probs, readout_dict = self.readout_head(
+            stacked_norm,
+            e_rep,
+            p_rep,
+            gene_token,
+            enh_bins=enh_bins,
+            pro_bins=pro_bins,
+            z_locus=z_locus,
+        )
+
+        attn_dict = {
+            "w_e_self": w_e_self,
+            "w_p_self": w_p_self,
+            "w_e_cross": w_e_cross,
+            "w_p_cross": w_p_cross,
+            "w_epi_en": epi_weights[0],
+            "w_epi_pr": epi_weights[1],
+            **readout_dict,
+        }
+        return probs, attn_dict
+
+    def forward(
+        self,
+        e_ids: torch.Tensor,
+        p_ids: torch.Tensor,
+        gene_data: torch.Tensor,
+        dist_data: Optional[torch.Tensor] = None,
+        locus_feats: Optional[torch.Tensor] = None,
+        *args,
+        **kwargs,
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+        if e_ids.ndim == 1:
+            e_ids = e_ids.unsqueeze(0)
+        if p_ids.ndim == 1:
+            p_ids = p_ids.unsqueeze(0)
+        if gene_data.ndim == 1:
+            gene_data = gene_data.unsqueeze(0)
+
+        if self.training:
+            if self.rc_prob > 0.0:
+                B = e_ids.size(0)
+                flip_mask = torch.rand(B, device=e_ids.device) < self.rc_prob
+                if flip_mask.any():
+                    e_rc = self.rc_engine.reverse_complement(e_ids)
+                    p_rc = self.rc_engine.reverse_complement(p_ids)
+                    e_ids = torch.where(flip_mask.unsqueeze(1), e_rc, e_ids)
+                    p_ids = torch.where(flip_mask.unsqueeze(1), p_rc, p_ids)
+
+            return self.forward_single(
+                e_ids, p_ids, gene_data, dist_data=dist_data, locus_feats=locus_feats
+            )
+
+        else:
+            if "eval_rc_consensus" in kwargs and kwargs["eval_rc_consensus"] is not None:
+                use_rc = bool(kwargs["eval_rc_consensus"])
+            elif "use_rc" in kwargs and kwargs["use_rc"] is not None:
+                use_rc = bool(kwargs["use_rc"])
+            elif "eval_rc_consensus" in self.__dict__:
+                use_rc = bool(self.__dict__["eval_rc_consensus"])
+            else:
+                use_rc = bool(self.rc_inference)
+
+            if use_rc:
+                probs_fwd, attn_fwd = self.forward_single(
+                    e_ids, p_ids, gene_data, dist_data=dist_data, locus_feats=locus_feats
+                )
+                e_rc = self.rc_engine.reverse_complement(e_ids)
+                p_rc = self.rc_engine.reverse_complement(p_ids)
+                probs_rc, attn_rc = self.forward_single(
+                    e_rc, p_rc, gene_data, dist_data=dist_data, locus_feats=locus_feats
+                )
+
+                probs = 0.5 * probs_fwd + 0.5 * probs_rc
+
+                attn_dict = dict(attn_fwd)
+                if "logits_fp32" in attn_fwd and "logits_fp32" in attn_rc:
+                    attn_dict["logits_fp32"] = 0.5 * attn_fwd["logits_fp32"] + 0.5 * attn_rc["logits_fp32"]
+                if "w_contact_map" in attn_fwd and "w_contact_map" in attn_rc:
+                    attn_dict["w_contact_map_rc"] = attn_rc["w_contact_map"]
+                if "w_ban" in attn_fwd and "w_ban" in attn_rc:
+                    attn_dict["w_ban_rc"] = attn_rc["w_ban"]
+                if "w_epi_cross" in attn_fwd and "w_epi_cross" in attn_rc:
+                    attn_dict["w_epi_cross_rc"] = attn_rc["w_epi_cross"]
+                return probs, attn_dict
+            else:
+                return self.forward_single(
+                    e_ids, p_ids, gene_data, dist_data=dist_data, locus_feats=locus_feats
+                )
+
+
 def build_dec5_param_groups(
     model: nn.Module,
     base_lr: float,
@@ -1515,3 +1907,11 @@ def build_dec5_param_groups(
 def build_legnext_dec5_2(**kwargs) -> LegNeXt_DEC5_2:
     """Factory used by train.py (`--model dec5_2`)."""
     return LegNeXt_DEC5_2(**kwargs)
+
+
+build_epi_path_param_groups = build_dec5_param_groups
+
+
+def build_epi_path(**kwargs) -> EPIPath:
+    """Factory for EPI-Path (`--model epi_path`)."""
+    return EPIPath(**kwargs)

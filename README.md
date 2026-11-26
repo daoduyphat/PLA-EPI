@@ -1,140 +1,133 @@
-# EPINTLM: Enhancer–Promoter Interaction Prediction
+# EPI-Path: Enhancer–Promoter Interaction Intervening-Path Network
 
-Deep learning architectures for **Enhancer–Promoter Interaction (EPI)** prediction on the 6-cell-line TargetFinder benchmark (**GM12878, HeLa-S3, HUVEC, IMR90, K562, NHEK**), combining **Nucleotide Transformer 6-mer sequence embeddings** with **ChIP-seq / DNase-seq epigenomic signals**.
-
-This repository maintains two clean, reproducible architectures:
-- **EPINTLM (`v1`)**: Faithful PyTorch reproduction of the original EPINTLM baseline (`model/epintlm.py`).
-- **LegNeXt-DEC5.2 (`dec5_2`)**: Production lightweight architecture (`1,133,028` trainable parameters; `11,621,348` total parameters including frozen/adapter embeddings; `2.8827 GFLOPs`) trained with `SmoothAsymmetricHardNegRankingLossDEC5_2` and online `ModelEMA` (`model/legnext_dec5_2.py`, `model/ema.py`).
+**EPI-Path** is a lightweight, leakage-free deep learning framework for **Enhancer–Promoter Interaction (EPI)** prediction across the 6-cell-line TargetFinder benchmark (**GM12878, HeLa-S3, HUVEC, IMR90, K562, NHEK**). It integrates **Nucleotide Transformer 6-mer DNA embeddings**, **endpoint epigenomic signals**, and **67-D label-free intervening chromatin & locus geometry** into an efficient multi-scale architecture.
 
 ---
 
-## 1. Verified 6-Cell Benchmark (1:20 Imbalanced Test Set)
+## Core Contributions
 
-All metrics below are evaluated on the independent **1:20 imbalanced test set** across all 6 TargetFinder cell lines (AUROC / AUPR):
+1. **Audit & Leakage-Free Benchmark (`Group-Aware Split 2026` + Independent `1:20` Test)**
+   A systematic audit of the original `langiocn/EPINTLM` codebase revealed four methodological issues:
+   - *(i)* The evaluation pipeline did not load the independent `1:20` imbalanced test set.
+   - *(ii)* `validate()` was never invoked during checkpoint selection.
+   - *(iii)* Published metrics originated from a `1:1` balanced split rather than the realistic `1:20` imbalanced setting.
+   - *(iv)* `prepare_data()` relied on a `random split`, causing **group/locus data leakage** between training and validation sets.
 
-| Cell Line | Paper Target (AUROC / AUPR) | EPINTLM `v1` (AUROC / AUPR) | LegNeXt-DEC5.2 (AUROC / AUPR) | Selected Epoch (Cand.) |
-| :--- | :---: | :---: | :---: | :---: |
-| **GM12878** | 0.9490 / 0.7790 | 0.9514 / **0.8084** | **0.9562** / 0.8049 | Ep 10 (`raw`) |
-| **HeLa-S3** | **0.9700 / 0.8650** | 0.9641 / 0.8516 | 0.9576 / 0.8462 | Ep 12 (`raw`) |
-| **HUVEC** | **0.9350** / 0.7410 | 0.9267 / **0.7549** | 0.9272 / 0.7374 | Ep 5 (`raw`) |
-| **IMR90** | 0.9090 / 0.7270 | 0.9190 / 0.7517 | **0.9290 / 0.7679** | Ep 12 (`ema`) |
-| **K562** | 0.9470 / 0.7710 | 0.9479 / 0.8154 | **0.9486 / 0.8194** | Ep 8 (`ema`) |
-| **NHEK** | **0.9850 / 0.9070** | 0.9527 / 0.8654 | 0.9625 / 0.8769 | Ep 16 (`raw`) |
-| **6-Cell Mean** | **0.9492** / 0.7983 | 0.9436 / 0.8079 | 0.9468 / **0.8088** | — |
+   This repository standardizes evaluation on **Group-Aware Split 2026** (`random_state=2026`, guaranteeing 100% locus/group isolation between train and validation) paired with the independent **`1:20` imbalanced test set**.
 
-> **Notes:**
-> - Selection follows validation-selected checkpoints (`raw` or `ema`) logged during 36-epoch runs with effective batch size `256` and AMP FP16.
-> - On **IMR90** and **K562**, `LegNeXt-DEC5.2` outperforms both the original paper targets and `v1` on both AUROC and AUPR.
+2. **Leakage-Free 67-D Intervening Chromatin & Locus Geometry**
+   We introduce a 67-dimensional, completely label-free representation of the genomic interval between enhancer and promoter:
+   - **7-D Pure Coordinate Geometry**: Relative distance, span, and directional/positional encodings derived strictly from genomic coordinates.
+   - **60-D Intervening Chromatin Features**: Chromatin signals extracted at **`500bp` resolution** across 5 key epigenomic marks (**`CTCF`**, **`DNase`**, **`H3K27ac`**, **`H3K4me1`**, **`H3K4me3`**).
+
+3. **Lightweight High-Accuracy Architecture (`EPI-Path`)**
+   - **Model Footprint**: `11,676,378` total parameters (`1,188,058` initial trainable parameters) and **`2.8853` GFLOPs** — a **`91.05%` GFLOPs reduction** (**`11.18×` lighter**) compared to the original `EPINTLM` (`19.21M` parameters / `32.2446` GFLOPs).
+   - **Benchmark Dominance**: Achieves **6/6 Dual-Win (100%)** over `EPINTLM-fixed` on **Group-Aware Split 2026** across both AUROC and AUPR.
 
 ---
 
-## 2. Repository Structure
+## Architecture Comparison
+
+| Original `EPINTLM` (`19.21M` Params / `32.2446` GFLOPs) | `EPI-Path` (`11.68M` Params / `2.8853` GFLOPs) |
+| :---: | :---: |
+| ![Original EPINTLM Architecture](fig/EPINTLM-BASE.png) | ![EPI-Path Architecture](fig/EPI-Path.png) |
+
+---
+
+## 6-Cell TargetFinder Benchmark
+
+All Split 2026 results (`EPINTLM-fixed (2026)` and `EPI-Path (2026)`) are evaluated on the independent **`1:20` imbalanced test set** under strict **Group-Aware Split 2026** (`random_state=2026`). Metrics are reported as **AUROC / AUPR**.
+
+| Cell Line | Model / Protocol | AUROC / AUPR |
+| :--- | :--- | :---: |
+| **GM12878** | `EPINTLM (Random)` | 0.949 / 0.779 |
+| **GM12878** | `EPINTLM-fixed (2026)` | 0.9514 / 0.8084 |
+| **GM12878** | **`EPI-Path (2026)`** | **0.9575 / 0.8301** |
+| **HeLa-S3** | `EPINTLM (Random)` | 0.970 / 0.865 |
+| **HeLa-S3** | `EPINTLM-fixed (2026)` | 0.9641 / 0.8516 |
+| **HeLa-S3** | **`EPI-Path (2026)`** | **0.9669 / 0.8672** |
+| **HUVEC** | `EPINTLM (Random)` | 0.935 / 0.741 |
+| **HUVEC** | `EPINTLM-fixed (2026)` | 0.9267 / 0.7549 |
+| **HUVEC** | **`EPI-Path (2026)`** | **0.9453 / 0.7656** |
+| **IMR90** | `EPINTLM (Random)` | 0.909 / 0.727 |
+| **IMR90** | `EPINTLM-fixed (2026)` | 0.9190 / 0.7517 |
+| **IMR90** | **`EPI-Path (2026)`** | **0.9417 / 0.7797** |
+| **K562** | `EPINTLM (Random)` | 0.947 / 0.771 |
+| **K562** | `EPINTLM-fixed (2026)` | 0.9343 / 0.7963 |
+| **K562** | **`EPI-Path (2026)`** | **0.9589 / 0.8188** |
+| **NHEK** | `EPINTLM (Random)` | 0.985 / 0.907 |
+| **NHEK** | `EPINTLM-fixed (2026)` | 0.9527 / 0.8654 |
+| **NHEK** | **`EPI-Path (2026)`** | **0.9679 / 0.8764** |
+
+### Summary & Computational Complexity
+
+| Model | 6-Cell Average (AUROC / AUPR) | Total Parameters | Complexity (GFLOPs) |
+| :--- | :---: | :---: | :---: |
+| `EPINTLM (Random)` | 0.9492 / 0.7983 | `19.21 M` | `32.2446` |
+| `EPINTLM-fixed (2026)` | 0.9414 / 0.8047 | `19.21 M` | `32.2446` |
+| **`EPI-Path (2026)`** | **0.9564 / 0.8296** | **`11.68 M` (`11,676,378`)** | **`2.8853` (`-91.05%`, `11.18×` lighter)** |
+
+---
+
+## Repository Structure
 
 ```text
-EPINTLM/
+Improve-EPINTLM/
 ├── feature_extraction/
 │   ├── __init__.py
-│   ├── genomic_features.py     # ChIP-seq / DNase-seq bin feature extraction
-│   ├── misc_utils.py           # Shared preprocessing utilities
-│   └── seqgendataset.py        # 6-mer DNA tokenization & SeqGenDataset builder
+│   ├── extract_epi_path_features.py   # 67-D leakage-free locus geometry & 500bp chromatin extractor
+│   ├── genomic_features.py            # ChIP-seq / DNase-seq bin feature extraction
+│   ├── misc_utils.py                  # Shared preprocessing utilities
+│   └── seqgendataset.py               # 6-mer DNA tokenization & SeqGenDataset builder
 ├── fig/
-│   ├── EPINTLM-BASE.png        # EPINTLM baseline architecture diagram
-│   └── legnex.png              # LegNeXt architecture diagram
+│   ├── EPINTLM-BASE.png               # Original EPINTLM architecture diagram
+│   └── EPI-Path.png                   # EPI-Path architecture diagram
 ├── model/
-│   ├── __init__.py             # Model registry (v1, dec5_2) & build_model()
-│   ├── ema.py                  # Exponential Moving Average (ModelEMA)
-│   ├── epintlm.py              # EPINTLM v1 baseline architecture
-│   └── legnext_dec5_2.py       # LegNeXt-DEC5.2 & SmoothAsymmetricHardNegRankingLossDEC5_2
+│   ├── __init__.py                    # Model registry (epintlm, epi_path, dec5_2) & build_model()
+│   ├── ema.py                         # Exponential Moving Average (ModelEMA)
+│   ├── epintlm.py                     # Original EPINTLM baseline architecture
+│   └── epi_path.py                    # EPIPath architecture, LocusGeometryEncoder & ranking loss
 ├── .gitignore
 ├── README.md
-├── requirements.txt
-└── train.py                    # Single-GPU & Multi-GPU DDP training + 1:20 evaluation
+├── requirements.txt                   # Python dependencies
+├── train.py                           # Leakage-free Split 2026 baseline training & 1:20 evaluation
+└── train_epipath.py                   # EPI-Path training & 1:20 evaluation pipeline
 ```
-
-Key entry points:
-- [train.py](train.py): Unified training, validation, checkpointing, and 1:20 test evaluation pipeline.
-- [model/__init__.py](model/__init__.py): Clean model registry exposing `v1` and `dec5_2`.
-- [model/epintlm.py](model/epintlm.py): `EPINTLM` baseline model.
-- [model/legnext_dec5_2.py](model/legnext_dec5_2.py): `LegNeXt_DEC5_2` model and `SmoothAsymmetricHardNegRankingLossDEC5_2`.
-- [model/ema.py](model/ema.py): `ModelEMA` wrapper.
-- [feature_extraction/seqgendataset.py](feature_extraction/seqgendataset.py): Dataset tokenization and `.pt` serialization.
-- [requirements.txt](requirements.txt): Python dependencies.
 
 ---
 
-## 3. Environment Setup
+## Quick Start
+
+### 1. Environment Setup
 
 Python 3.9+ and PyTorch 2.0+ with CUDA are recommended.
 
 ```bash
-git clone https://github.com/<your-org>/EPINTLM.git
-cd EPINTLM
+git clone https://github.com/daoduyphat/Improve-EPINTLM.git
+cd Improve-EPINTLM
 pip install -r requirements.txt
 ```
 
----
+### 2. Extract Leakage-Free 67-D Features
 
-## 4. Data Preparation
+Generate the 7-D locus geometry and 60-D `500bp` intervening chromatin features (`CTCF`, `DNase`, `H3K27ac`, `H3K4me1`, `H3K4me3`):
 
-1. **Nucleotide Transformer 6-mer Embeddings**: Place `nucleotide_transformer_6_kmer_embedding.npy` in the repository root (or inside `dataset/`).
-2. **Preprocessed Cell-Line Datasets**: Prepare `.pt` datasets and epigenomic feature folders under `dataset/` (or pass explicit paths via `--data_path` and `--epigenetic_dir`).
-   - To generate a `.pt` dataset from raw FASTA, BED, and BigWig/epigenomic tracks, adapt [feature_extraction/seqgendataset.py](feature_extraction/seqgendataset.py) and [feature_extraction/genomic_features.py](feature_extraction/genomic_features.py).
-
----
-
-## 5. Training & Evaluation
-
-[train.py](train.py) runs 1:1 validation per epoch and evaluates the selected checkpoint on the 1:20 imbalanced test set with reverse-complement (`use_rc=True`) scoring.
-
-### Single-GPU Training
-
-Train **LegNeXt-DEC5.2 (`dec5_2`)**:
 ```bash
-python train.py \
-  --cell GM12878 \
-  --model dec5_2 \
-  --epochs 36 \
-  --batch_size 32 \
-  --accum_steps 8 \
-  --data_path dataset/GM12878/GM12878_dataset.pt \
-  --epigenetic_dir dataset/epigenetic_features \
-  --output_dir outputs/GM12878_dec5_2
+python feature_extraction/extract_epi_path_features.py --dataset_root ./dataset --epigen_root ./dataset/epigenetic_data --out_dir ./clean_locus_500bp_data
 ```
 
-Train **EPINTLM Baseline (`v1`)**:
+### 3. Train `EPI-Path`
+
+Train `EPI-Path` on a TargetFinder cell line (e.g., `K562`) using Group-Aware Split 2026 and evaluate on the independent `1:20` test set:
+
 ```bash
-python train.py \
-  --cell GM12878 \
-  --model v1 \
-  --epochs 40 \
-  --batch_size 32 \
-  --accum_steps 8 \
-  --data_path dataset/GM12878/GM12878_dataset.pt \
-  --epigenetic_dir dataset/epigenetic_features \
-  --output_dir outputs/GM12878_v1
+python train_epipath.py --cell K562 --locus_feat_dir ./clean_locus_500bp_data --epochs 40 --batch_size 16 --accum_steps 16 --fp16
 ```
 
-### Multi-GPU DDP Training (`torchrun`)
+### 4. Re-run `EPINTLM-fixed` Baseline on Split 2026
 
-Example on 2 GPUs (`batch_size=32`, `accum_steps=4` -> effective batch size `256`):
-```bash
-torchrun --standalone --nproc_per_node=2 train.py \
-  --cell IMR90 \
-  --model dec5_2 \
-  --epochs 36 \
-  --batch_size 32 \
-  --accum_steps 4 \
-  --data_path dataset/IMR90/IMR90_dataset.pt \
-  --epigenetic_dir dataset/epigenetic_features \
-  --output_dir outputs/IMR90_dec5_2
-```
-
-### Resume Training
+Reproduce the leakage-free `EPINTLM-fixed` baseline on Group-Aware Split 2026:
 
 ```bash
-python train.py \
-  --cell GM12878 \
-  --model dec5_2 \
-  --resume outputs/GM12878_dec5_2/latest_checkpoint.pt \
-  --output_dir outputs/GM12878_dec5_2
+python train.py --cell K562 --model epintlm --epochs 40 --batch_size 16 --accum_steps 16 --fp16
 ```
