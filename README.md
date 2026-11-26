@@ -7,11 +7,11 @@
 ## Core Contributions
 
 1. **Audit & Leakage-Free Benchmark (`Group-Aware Split 2026` + Independent `1:20` Test)**
-   A systematic audit of the original `langiocn/EPINTLM` codebase revealed four methodological issues:
-   - *(i)* The evaluation pipeline did not load the independent `1:20` imbalanced test set.
-   - *(ii)* `validate()` was never invoked during checkpoint selection.
-   - *(iii)* Published metrics originated from a `1:1` balanced split rather than the realistic `1:20` imbalanced setting.
-   - *(iv)* `prepare_data()` relied on a `random split`, causing **group/locus data leakage** between training and validation sets.
+   A systematic audit of the original `langiocn/EPINTLM` codebase ([`trainepintlm.py`](https://github.com/langiocn/EPINTLM/blob/main/trainepintlm.py)) revealed four methodological issues:
+   - *(i)* `prepare_data()` (lines **416–446**) did not load or evaluate the independent `1:20` imbalanced test set (`*_combined_dataset_test.pt`).
+   - *(ii)* `validate()` (line **367**) was never invoked inside the training loop; `train_epoch()` returned training-batch metrics under `val_aupr`/`val_auc` to select `best_model.pt` (lines **537–539, 572–584**).
+   - *(iii)* Published metrics (e.g., `NHEK` `0.9850 / 0.9070`) originated from the `1:1` balanced split rather than the realistic `1:20` imbalanced setting.
+   - *(iv)* `prepare_data()` (lines **420–437**) grouped only by enhancer sequence (`enhancer_to_indices`, `random_state=2025`) without isolating shared promoters/connected components, causing **promoter/locus data leakage** between training and validation sets.
 
    This repository standardizes evaluation on **Group-Aware Split 2026** (`random_state=2026`, guaranteeing 100% locus/group isolation between train and validation) paired with the independent **`1:20` imbalanced test set**.
 
