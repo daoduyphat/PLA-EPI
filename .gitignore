@@ -12,6 +12,7 @@ __pycache__/
 *.pt
 *.pth
 *.npy
+!nucleotide_transformer_6_kmer_embedding.npy
 *.2bit
 *.zip
 *.tar

@@ -87,6 +87,7 @@ PLA-EPI/
 │   ├── epintlm.py                     # Original EPINTLM baseline architecture
 │   └── pla_epi.py                     # PLAEPI architecture, LocusGeometryEncoder & ranking loss
 ├── .gitignore
+├── nucleotide_transformer_6_kmer_embedding.npy  # Pretrained 6-mer DNA embedding (4096 x 1280, bundled)
 ├── README.md
 ├── requirements.txt                   # Python dependencies
 ├── train.py                           # Leakage-free Split 2026 baseline training & 1:20 evaluation
@@ -106,15 +107,15 @@ All benchmark datasets, pre-computed epigenomic tracks, and pretrained 6-mer DNA
 | **`<Cell>.zip`** (`GM12878`, `HeLa-S3`, `HUVEC`, `IMR90`, `K562`, `NHEK`) | **Required** | Per-cell train/test DNA FASTA (`3,000 bp` enhancer, `2,000 bp` promoter), binary labels, BED coordinates (`enhancers.bed`, `promoters.bed`, `tss.bed`, `<Cell>.csv`), and endpoint epigenomic tensors (`<Cell>_gene_data_{train,test}.pt`). | Primary input for both 67-D feature extraction (`extract_pla_epi_features.py`) and training/evaluation (`train_pla_epi.py`, `train.py`). |
 | **`epigenetic_data.zip`** | **Required for `PLA-EPI`** | Whole-genome `500bp`-binned chromatin tracks (`<Cell>_{CTCF,DNase,H3K27ac,H3K4me1,H3K4me3}.500bp.pt`) for all 6 cell lines, endpoint `gene_data` copies, and `raw_peaks/` ENCODE peak files. | Required by `extract_pla_epi_features.py` to compute the 60-D intervening chromatin path features between enhancer and promoter. |
 | **`epigenetic_features.zip`** | Optional | Lightweight folder containing only endpoint epigenomic tensors (`<Cell>_gene_data_{train,test}.pt`, shape `(N, 55)`) for all 6 cell lines. | Fast drop-in for `--epigenetic_dir` when running `EPINTLM` baseline (`train.py`) or training `PLA-EPI` on disk-constrained environments (e.g., Kaggle/Colab) once 67-D features are already extracted. |
-| **`nucleotide_transformer_6_kmer_embedding.npy`** | **Required** | Pretrained Nucleotide Transformer 6-mer embedding matrix (`(4096, 1280)` float32, ~20 MB; a 4097th zero-padding row is appended automatically at load time). | Required at the repository root to initialize the DNA embedding layer (and D-LoRA adapter) for both `PLA-EPI` and `EPINTLM`. |
+| **`nucleotide_transformer_6_kmer_embedding.npy`** | **Included in Repo** | Pretrained Nucleotide Transformer 6-mer embedding matrix (`(4096, 1280)` float32, 20 MB; a 4097th zero-padding row is appended automatically at load time). | Already bundled at the repository root (no separate download required; backup copy also hosted on Drive). |
 
 ### 2. Expected Local Folder Layout
 
-Place `nucleotide_transformer_6_kmer_embedding.npy` in the repository root and extract the archives into `./dataset/` (avoid nested duplicate folders such as `dataset/GM12878/GM12878/`):
+`nucleotide_transformer_6_kmer_embedding.npy` is already included at the repository root. Extract the downloaded archives into `./dataset/` (avoid nested duplicate folders such as `dataset/GM12878/GM12878/`):
 
 ```text
 PLA-EPI/
-├── nucleotide_transformer_6_kmer_embedding.npy    # Pretrained 6-mer DNA embedding (required at root)
+├── nucleotide_transformer_6_kmer_embedding.npy    # Pretrained 6-mer DNA embedding (already included in repo)
 ├── dataset/
 │   ├── GM12878/                                   # Extracted from GM12878.zip
 │   │   ├── GM12878_enhancer_train.fasta           # 3,000 bp enhancer sequences (train, 1:1 aug)
@@ -174,7 +175,7 @@ PLA-EPI/
 | **K562** | 35,600 | 35,550 | 71,150 | 197 | 3,950 | 4,147 |
 | **NHEK** | 23,240 | 23,040 | 46,280 | 129 | 2,560 | 2,689 |
 
-> **Note:** To run on a single cell line (e.g., `K562`), you only need `K562.zip`, `epigenetic_data.zip`, and `nucleotide_transformer_6_kmer_embedding.npy`.
+> **Note:** To run on a single cell line (e.g., `K562`), you only need to download `K562.zip` and `epigenetic_data.zip` (`nucleotide_transformer_6_kmer_embedding.npy` is already bundled in this repository).
 
 ---
 
