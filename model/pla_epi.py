@@ -35,15 +35,18 @@ from .epintlm import BCELossSafe, ImprovedAttention, _find_embedding_path
 # ---------------------------------------------------------------------------
 def load_base_embedding() -> torch.Tensor:
     p = _find_embedding_path()
-    if os.path.exists(p):
-        emb = torch.tensor(np.load(p), dtype=torch.float32)
-    else:
-        emb = torch.empty(4096, 1280, dtype=torch.float32)
-        nn.init.xavier_uniform_(emb)
+    if not os.path.exists(p):
+        raise FileNotFoundError(
+            f"Missing pretrained 6-mer embedding file '{p}' required to initialize PLA-EPI. "
+            "Place 'nucleotide_transformer_6_kmer_embedding.npy' in the repository root "
+            "(included in the PLA-EPI GitHub repo or downloadable from the Google Drive datasets folder)."
+        )
+    emb = torch.tensor(np.load(p), dtype=torch.float32)
 
     if emb.size(0) == 4096:
         pad = torch.zeros(1, emb.size(1), dtype=emb.dtype)
         emb = torch.cat([emb, pad], dim=0)
+    print(f"[PLA-EPI] Loaded pretrained 6-mer embedding from {p}: shape {tuple(emb.shape)}", flush=True)
     return emb
 
 
