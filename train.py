@@ -66,7 +66,7 @@ from torch.utils.data import DataLoader, Subset, TensorDataset
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from model.epintlm import EPINTLM
+    from model.epintlm import EPINTLM, require_embedding_file
     from model.pla_epi import (
         LegNeXt_DEC5_2,
         SmoothAsymmetricHardNegRankingLossDEC5_2,
@@ -74,7 +74,7 @@ try:
     )
     from model.ema import ModelEMA
 except ImportError:
-    from .model.epintlm import EPINTLM
+    from .model.epintlm import EPINTLM, require_embedding_file
     from .model.pla_epi import (
         LegNeXt_DEC5_2,
         SmoothAsymmetricHardNegRankingLossDEC5_2,
@@ -1090,6 +1090,7 @@ def _run_swa_postprocess(
 
 def main():
     args = parse_args()
+    require_embedding_file()
     set_seed(args.seed)
 
     is_distributed, local_rank, global_rank, world_size, device = _init_distributed(args.device)

@@ -46,6 +46,7 @@ from model import (
     build_model,
     build_pla_epi_param_groups,
 )
+from model.epintlm import require_embedding_file
 from train import (
     GroupBalancedSampler,
     _amp_autocast,
@@ -354,6 +355,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    require_embedding_file()
     set_seed(args.seed)
 
     is_distributed, local_rank, global_rank, world_size, device = _init_distributed(args.device)

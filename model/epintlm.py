@@ -15,18 +15,34 @@ def _find_embedding_path() -> str:
         "/content/nucleotide_transformer_6_kmer_embedding.npy",
     ]
     for p in candidates:
-        if os.path.exists(p):
+        if os.path.isfile(p):
             return p
     return "nucleotide_transformer_6_kmer_embedding.npy"
 
 
-def _load_embedding_matrix() -> torch.Tensor:
+def require_embedding_file() -> str:
     emb_path = _find_embedding_path()
-    if not os.path.exists(emb_path):
+    if not os.path.isfile(emb_path):
         raise FileNotFoundError(
-            f"Could not find '{emb_path}' required to initialize EPINTLM."
+            f"Missing required pretrained 6-mer embedding file '{emb_path}'. "
+            "Place 'nucleotide_transformer_6_kmer_embedding.npy' in the repository root "
+            "(included in the PLA-EPI GitHub repo or downloadable from the Google Drive datasets folder)."
         )
+    if os.path.getsize(emb_path) == 0:
+        raise ValueError(
+            f"Pretrained 6-mer embedding file '{emb_path}' is empty (0 bytes)."
+        )
+    return emb_path
+
+
+def _load_embedding_matrix() -> torch.Tensor:
+    emb_path = require_embedding_file()
     matrix = torch.tensor(np.load(emb_path), dtype=torch.float32)
+    if matrix.ndim != 2 or tuple(matrix.shape) not in ((4096, 1280), (4097, 1280)):
+        raise ValueError(
+            f"Invalid pretrained 6-mer embedding shape {tuple(matrix.shape)} in '{emb_path}'; "
+            "expected (4096, 1280) or (4097, 1280)."
+        )
     if matrix.size(0) == 4096:
         null_pad = torch.zeros(1, matrix.size(1), dtype=matrix.dtype)
         matrix = torch.cat([matrix, null_pad], dim=0)
@@ -116,11 +132,9 @@ class EPINTLM(nn.Module):
     def init_weights(self):
         for m in self.modules():
             if isinstance(m, nn.Conv2d) or isinstance(m, nn.Linear):
-                 nn.init.xavier_uniform_(m.weight)
-                 if m.bias is not None:
-                     nn.init.zeros_(m.bias)
-            elif isinstance(m, nn.Embedding):
-                nn.init.uniform_(m.weight, -0.1, 0.1)
+                nn.init.xavier_uniform_(m.weight)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
         
         
     def forward(self, enhancer_ids, promoter_ids, gene_data):
