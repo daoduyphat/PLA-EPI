@@ -1,7 +1,7 @@
 """
-Within-Cell Training & Evaluation Script for EPI-Path
+Within-Cell Training & Evaluation Script for PLA-EPI
 ====================================================
-- Supports `--model epi_path` (default: `EPIPath`)
+- Supports `--model pla_epi` (default: `PLAEPI`)
 - 40 epochs, GroupBalancedSampler (k_pos=4, neg_ratio=4, seed=2026), ModelEMA (decay=0.999)
 - 6-tensor TensorDataset: (e_ids, p_ids, g_data, dist_data, locus_feats, labels)
   combining `nu_{cell}_combined_dataset.pt` with `{cell}_{split}_clean_locus67.pt`
@@ -41,9 +41,10 @@ if _REPO_ROOT not in sys.path:
 
 from model import (
     ModelEMA,
+    PLAEPI,
     SmoothAsymmetricHardNegRankingLoss,
-    build_epi_path_param_groups,
     build_model,
+    build_pla_epi_param_groups,
 )
 from train import (
     GroupBalancedSampler,
@@ -84,7 +85,7 @@ def _unpack_withincell_batch(
     )
 
 
-def _forward_epi_path(
+def _forward_pla_epi(
     model_to_call: nn.Module,
     raw_model: nn.Module,
     e_ids: torch.Tensor,
@@ -99,7 +100,7 @@ def _forward_epi_path(
     return model_to_call(e_ids, p_ids, g_data, dist_data=dist_data, locus_feats=locus_feats)
 
 
-def evaluate_epi_path(
+def evaluate_pla_epi(
     model: nn.Module,
     dataloader: DataLoader,
     criterion: Optional[nn.Module],
@@ -120,7 +121,7 @@ def evaluate_epi_path(
         for batch in dataloader:
             e_ids, p_ids, g_data, dist_data, locus_feats, labels = _unpack_withincell_batch(batch, device)
             with _amp_autocast(device, fp16):
-                probs, attn_dict = _forward_epi_path(
+                probs, attn_dict = _forward_pla_epi(
                     raw_m, raw_m, e_ids, p_ids, g_data, dist_data, locus_feats, use_rc=use_rc
                 )
             probs_fp32 = probs.float().clamp(min=1e-7, max=1.0 - 1e-7)
@@ -162,7 +163,7 @@ def _load_locus67(locus_feat_dir: str, cell: str, split: str, expected_len: int,
     return locus_feats
 
 
-def load_withincell_epi_path(
+def load_withincell_pla_epi(
     cell: str,
     locus_feat_dir: str,
     data_path: str = "",
@@ -314,14 +315,14 @@ def load_withincell_epi_path(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Within-Cell Training & Evaluation of EPI-Path"
+        description="Within-Cell Training & Evaluation of PLA-EPI"
     )
     parser.add_argument(
         "--model",
         type=str,
-        default="epi_path",
-        choices=["epi_path", "epipath", "epi-path"],
-        help="Model architecture to train (default: epi_path)",
+        default="pla_epi",
+        choices=["pla_epi", "plaepi", "pla-epi"],
+        help="Model architecture to train (default: pla_epi)",
     )
     parser.add_argument("--cell", type=str, default="K562", help="Target cell line (default: K562)")
     parser.add_argument("--epochs", type=int, default=40, help="Total training epochs (default: 40)")
@@ -341,7 +342,7 @@ def parse_args() -> argparse.Namespace:
         "--clean_locus_dir",
         dest="locus_feat_dir",
         type=str,
-        default="./data/epi_path_features",
+        default="./data/pla_epi_features",
         help="Directory containing {cell}_train_clean_locus67.pt and {cell}_test_clean_locus67.pt",
     )
     parser.add_argument("--output_dir", type=str, default="", help="Directory to save checkpoints and metrics")
@@ -358,12 +359,12 @@ def main() -> None:
     is_distributed, local_rank, global_rank, world_size, device = _init_distributed(args.device)
     is_main = (global_rank == 0)
 
-    output_dir = args.output_dir if args.output_dir else f"./outputs_{args.cell}_epi_path"
+    output_dir = args.output_dir if args.output_dir else f"./{args.cell}_PLA_EPI_Outputs"
     if is_main:
         os.makedirs(output_dir, exist_ok=True)
         effective_batch = args.batch_size * world_size * args.accum_steps
         print("=" * 72, flush=True)
-        print(f"[WITHIN-CELL] EPI-Path ({args.model}) | Cell: {args.cell}", flush=True)
+        print(f"[WITHIN-CELL] PLA-EPI ({args.model}) | Cell: {args.cell}", flush=True)
         print(f"[CONFIG] Device: {device} (World Size: {world_size}) | Epochs: {args.epochs}", flush=True)
         print(
             f"[CONFIG] Batch/GPU: {args.batch_size} (x{world_size} GPUs x{args.accum_steps} accum = {effective_batch}) | "
@@ -372,7 +373,7 @@ def main() -> None:
         )
         print("=" * 72, flush=True)
 
-    train_loader, val_loader, test_loader, train_sampler = load_withincell_epi_path(
+    train_loader, val_loader, test_loader, train_sampler = load_withincell_pla_epi(
         cell=args.cell,
         locus_feat_dir=args.locus_feat_dir,
         data_path=args.data_path,
@@ -424,7 +425,7 @@ def main() -> None:
     val_criterion = nn.BCEWithLogitsLoss().to(device)
 
     optimizer = torch.optim.Adam(
-        build_epi_path_param_groups(
+        build_pla_epi_param_groups(
             raw_model,
             args.lr,
             args.weight_decay,
@@ -502,7 +503,7 @@ def main() -> None:
         for step, batch in enumerate(train_loader):
             e_ids, p_ids, g_data, dist_data, locus_feats, labels = _unpack_withincell_batch(batch, device)
             with _amp_autocast(device, args.fp16):
-                probs, attn_dict = _forward_epi_path(
+                probs, attn_dict = _forward_pla_epi(
                     model, raw_model, e_ids, p_ids, g_data, dist_data, locus_feats, use_rc=True
                 )
 
@@ -539,7 +540,7 @@ def main() -> None:
             avg_train_loss = train_loss / max(num_steps, 1)
 
         if is_main:
-            val_metrics = evaluate_epi_path(raw_model, val_loader, val_criterion, device, use_rc=False, fp16=args.fp16)
+            val_metrics = evaluate_pla_epi(raw_model, val_loader, val_criterion, device, use_rc=False, fp16=args.fp16)
             epoch_record: Dict[str, object] = {
                 "Epoch": epoch + 1,
                 "Train_Loss": avg_train_loss,
@@ -550,8 +551,8 @@ def main() -> None:
             }
 
             if test_loader is not None:
-                test_metrics_raw = evaluate_epi_path(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
-                test_metrics_ema = evaluate_epi_path(ema.ema_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
+                test_metrics_raw = evaluate_pla_epi(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
+                test_metrics_ema = evaluate_pla_epi(ema.ema_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
                 best_candidate = _select_ema_or_raw_candidate(test_metrics_raw, test_metrics_ema, target_auroc, target_aupr)
                 test_metrics = test_metrics_ema if best_candidate == "ema" else test_metrics_raw
                 best_candidate_model = ema.ema_model if best_candidate == "ema" else raw_model
@@ -628,11 +629,11 @@ def main() -> None:
     if is_main and test_loader is not None:
         if os.path.exists(best_ckpt_path):
             raw_model.load_state_dict(torch.load(best_ckpt_path, map_location=device, weights_only=False))
-        final_test_metrics = evaluate_epi_path(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
+        final_test_metrics = evaluate_pla_epi(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
 
         benchmark_payload = {
             "Cell_Line": args.cell,
-            "Arch": "EPIPath",
+            "Arch": "PLAEPI",
             "Best_Epoch": int(best_epoch),
             "Best_Candidate": best_candidate_overall,
             "AUROC": float(final_test_metrics["AUROC"]),

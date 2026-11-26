@@ -1,6 +1,6 @@
 """
-EPI-Path: Epigenomic & Locus-Geometry Path Model for Enhancer-Promoter Interactions
-===================================================================================
+PLA-EPI: Path- and Locus-Aware Enhancer-Promoter Interaction Network
+====================================================================
 Unified architecture combining:
 1. Multi-Scale DNA & Epigenomic Backbone (LegNeXt-DEC5.2):
    - Vocabulary-Fused D-LoRA Foundation Adapters (Rank 8, Alpha 16) on frozen Nucleotide Transformer embeddings.
@@ -10,7 +10,7 @@ Unified architecture combining:
    - InceptionNeXt2DBlock (48 dynamic contact channels) with GeMPool2d(p=3.0) and TopKContactGeometryEncoder2D.
    - BoundedEnergyGatedFusion bounded strictly in [0.85, 1.15].
    - EpiCrossGate Readout Head with SwiGLU 352-D Highway.
-2. EPI-Path Locus-Geometry Extension (67-D Leakage-Free 500bp Chromatin + Coordinate Features):
+2. PLA-EPI Locus-Geometry Extension (67-D Leakage-Free 500bp Chromatin + Coordinate Features):
    - LocusGeometryEncoder: 16-dim Gaussian RBF over log1p(abs_dist) + 67-dim locus/chromatin features -> 64-D z_locus.
    - LocusGeoReadoutHead: zero-init residual conditioning on 2D contact projections, z_cls, z_contact,
      and expanded SwiGLU fusion (352 + 64 = 416-D).
@@ -1407,7 +1407,7 @@ class LegNeXt_DEC5_2(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# EPI-Path Locus-Geometry Components & Unified EPIPath Model
+# PLA-EPI Locus-Geometry Components & Unified PLAEPI Model
 # ---------------------------------------------------------------------------
 class LocusGeometryEncoder(nn.Module):
     """
@@ -1611,9 +1611,10 @@ def _resolve_locus_feats_tensor(
     return feats
 
 
-class EPIPath(LegNeXt_DEC5_2):
+class PLAEPI(LegNeXt_DEC5_2):
     """
-    EPI-Path: LegNeXt-DEC5.2 backbone augmented with Genomic Distance RBF +
+    PLA-EPI: Path- and Locus-Aware Enhancer-Promoter Interaction Network.
+    LegNeXt-DEC5.2 backbone augmented with Genomic Distance RBF +
     67-D leakage-free locus competition & 500bp intervening chromatin encoder.
     """
 
@@ -1909,9 +1910,9 @@ def build_legnext_dec5_2(**kwargs) -> LegNeXt_DEC5_2:
     return LegNeXt_DEC5_2(**kwargs)
 
 
-build_epi_path_param_groups = build_dec5_param_groups
+build_pla_epi_param_groups = build_dec5_param_groups
 
 
-def build_epi_path(**kwargs) -> EPIPath:
-    """Factory for EPI-Path (`--model epi_path`)."""
-    return EPIPath(**kwargs)
+def build_pla_epi(**kwargs) -> PLAEPI:
+    """Factory for PLA-EPI (`--model pla_epi`)."""
+    return PLAEPI(**kwargs)

@@ -67,7 +67,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from model.epintlm import EPINTLM
-    from model.epi_path import (
+    from model.pla_epi import (
         LegNeXt_DEC5_2,
         SmoothAsymmetricHardNegRankingLossDEC5_2,
         build_dec5_param_groups,
@@ -75,7 +75,7 @@ try:
     from model.ema import ModelEMA
 except ImportError:
     from .model.epintlm import EPINTLM
-    from .model.epi_path import (
+    from .model.pla_epi import (
         LegNeXt_DEC5_2,
         SmoothAsymmetricHardNegRankingLossDEC5_2,
         build_dec5_param_groups,

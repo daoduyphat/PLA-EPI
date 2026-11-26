@@ -1,6 +1,6 @@
 """
-EPI-Path 67-D Leakage-Free Locus Geometry & 500bp Chromatin Feature Extractor
-=============================================================================
+PLA-EPI 67-D Leakage-Free Locus Geometry & 500bp Chromatin Feature Extractor
+============================================================================
 Extracts (N, 67) float16 tensors per cell line and split (`train`, `test`):
   - 7-D pure coordinate / locus competition features
   - 20-D intervening 500bp chromatin summary (5 marks x 4 stats)
@@ -227,7 +227,7 @@ def run_leakage_audit(dataset_root, out_dir, cell):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Extract 67-D leakage-free locus + 500bp chromatin features for EPI-Path."
+        description="Extract 67-D leakage-free locus + 500bp chromatin features for PLA-EPI."
     )
     parser.add_argument(
         "--dataset_root",
@@ -244,8 +244,8 @@ def parse_args():
     parser.add_argument(
         "--out_dir",
         type=str,
-        default="./data/epi_path_features",
-        help="Output directory for <CELL>_<split>_clean_locus67.pt (default: ./data/epi_path_features)",
+        default="./data/pla_epi_features",
+        help="Output directory for <CELL>_<split>_clean_locus67.pt (default: ./data/pla_epi_features)",
     )
     parser.add_argument(
         "--cells",
