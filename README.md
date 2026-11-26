@@ -72,7 +72,7 @@ All Split 2026 results (`EPINTLM-fixed (2026)` and `PLA-EPI (2026)`) are evaluat
 ## Repository Structure
 
 ```text
-Improve-EPINTLM/
+PLA-EPI/
 ├── feature_extraction/
 │   ├── __init__.py
 │   ├── extract_pla_epi_features.py    # 67-D leakage-free locus geometry & 500bp chromatin extractor
@@ -95,6 +95,89 @@ Improve-EPINTLM/
 
 ---
 
+## Dataset Preparation & Directory Structure
+
+All benchmark datasets, pre-computed epigenomic tracks, and pretrained 6-mer DNA embeddings are hosted on **[Google Drive (`datasets/`)](https://drive.google.com/drive/folders/1Q82rEJX-E6NtmQIP-DDmIBKWszNasygE)**.
+
+### 1. Downloadable Archives & Purpose
+
+| File on Google Drive | Required? | What It Contains | Role in the Pipeline |
+| :--- | :---: | :--- | :--- |
+| **`<Cell>.zip`** (`GM12878`, `HeLa-S3`, `HUVEC`, `IMR90`, `K562`, `NHEK`) | **Required** | Per-cell train/test DNA FASTA (`3,000 bp` enhancer, `2,000 bp` promoter), binary labels, BED coordinates (`enhancers.bed`, `promoters.bed`, `tss.bed`, `<Cell>.csv`), and endpoint epigenomic tensors (`<Cell>_gene_data_{train,test}.pt`). | Primary input for both 67-D feature extraction (`extract_pla_epi_features.py`) and training/evaluation (`train_pla_epi.py`, `train.py`). |
+| **`epigenetic_data.zip`** | **Required for `PLA-EPI`** | Whole-genome `500bp`-binned chromatin tracks (`<Cell>_{CTCF,DNase,H3K27ac,H3K4me1,H3K4me3}.500bp.pt`) for all 6 cell lines, endpoint `gene_data` copies, and `raw_peaks/` ENCODE peak files. | Required by `extract_pla_epi_features.py` to compute the 60-D intervening chromatin path features between enhancer and promoter. |
+| **`epigenetic_features.zip`** | Optional | Lightweight folder containing only endpoint epigenomic tensors (`<Cell>_gene_data_{train,test}.pt`, shape `(N, 55)`) for all 6 cell lines. | Fast drop-in for `--epigenetic_dir` when running `EPINTLM` baseline (`train.py`) or training `PLA-EPI` on disk-constrained environments (e.g., Kaggle/Colab) once 67-D features are already extracted. |
+| **`nucleotide_transformer_6_kmer_embedding.npy`** | **Required** | Pretrained Nucleotide Transformer 6-mer embedding matrix (`(4096, 1280)` float32, ~20 MB; a 4097th zero-padding row is appended automatically at load time). | Required at the repository root to initialize the DNA embedding layer (and D-LoRA adapter) for both `PLA-EPI` and `EPINTLM`. |
+
+### 2. Expected Local Folder Layout
+
+Place `nucleotide_transformer_6_kmer_embedding.npy` in the repository root and extract the archives into `./dataset/` (avoid nested duplicate folders such as `dataset/GM12878/GM12878/`):
+
+```text
+PLA-EPI/
+├── nucleotide_transformer_6_kmer_embedding.npy    # Pretrained 6-mer DNA embedding (required at root)
+├── dataset/
+│   ├── GM12878/                                   # Extracted from GM12878.zip
+│   │   ├── GM12878_enhancer_train.fasta           # 3,000 bp enhancer sequences (train, 1:1 aug)
+│   │   ├── GM12878_promoter_train.fasta           # 2,000 bp promoter sequences (train, 1:1 aug)
+│   │   ├── GM12878_label_train.txt                # Binary labels (train)
+│   │   ├── GM12878_enhancer_train.bed             # Enhancer genomic coordinates (train)
+│   │   ├── GM12878_promoter_train.bed             # Promoter genomic coordinates (train)
+│   │   ├── GM12878_enhancer_test.fasta            # 3,000 bp enhancer sequences (independent 1:20 test)
+│   │   ├── GM12878_promoter_test.fasta            # 2,000 bp promoter sequences (independent 1:20 test)
+│   │   ├── GM12878_label_test.txt                 # Binary labels (test)
+│   │   ├── GM12878_enhancer_test.bed              # Enhancer genomic coordinates (test)
+│   │   ├── GM12878_promoter_test.bed              # Promoter genomic coordinates (test)
+│   │   ├── GM12878_gene_data_train.pt             # Endpoint epigenomic tensor (N_train, 55)
+│   │   ├── GM12878_gene_data_test.pt              # Endpoint epigenomic tensor (N_test, 55)
+│   │   ├── GM12878.csv                            # Raw interaction table (coordinates & 1D distance)
+│   │   ├── enhancers.bed                          # All unique enhancer regions in cell line
+│   │   ├── promoters.bed                          # All unique promoter regions in cell line
+│   │   └── tss.bed                                # Transcription start site (TSS) coordinates
+│   ├── HeLa-S3/                                   # Extracted from HeLa-S3.zip
+│   ├── HUVEC/                                     # Extracted from HUVEC.zip
+│   ├── IMR90/                                     # Extracted from IMR90.zip
+│   ├── K562/                                      # Extracted from K562.zip
+│   ├── NHEK/                                      # Extracted from NHEK.zip
+│   ├── epigenetic_data/                           # Extracted from epigenetic_data.zip
+│   │   ├── GM12878/
+│   │   │   ├── GM12878_CTCF.500bp.pt              # Whole-genome 500bp CTCF track
+│   │   │   ├── GM12878_DNase.500bp.pt             # Whole-genome 500bp DNase track
+│   │   │   ├── GM12878_H3K27ac.500bp.pt           # Whole-genome 500bp H3K27ac track
+│   │   │   ├── GM12878_H3K4me1.500bp.pt           # Whole-genome 500bp H3K4me1 track
+│   │   │   ├── GM12878_H3K4me3.500bp.pt           # Whole-genome 500bp H3K4me3 track
+│   │   │   ├── GM12878_gene_data_train.pt
+│   │   │   └── GM12878_gene_data_test.pt
+│   │   ├── HeLa-S3/ ... NHEK/                     # Same structure for remaining 5 cell lines
+│   │   └── raw_peaks/                             # Original ENCODE peak files (optional regeneration)
+│   └── epigenetic_features/                       # Extracted from epigenetic_features.zip (optional)
+│       ├── GM12878/
+│       │   ├── GM12878_gene_data_train.pt
+│       │   └── GM12878_gene_data_test.pt
+│       └── HeLa-S3/ ... NHEK/
+│
+├── clean_locus_500bp_data/                        # AUTO-GENERATED by extract_pla_epi_features.py
+│   ├── <Cell>_train_clean_locus67.pt              # Leakage-free 67-D float16 features (train)
+│   └── <Cell>_test_clean_locus67.pt               # Leakage-free 67-D float16 features (test)
+└── data/                                          # AUTO-GENERATED on first training run (cached .pt)
+    ├── nu_<Cell>_combined_dataset.pt              # Cached tokenized train TensorDataset
+    └── nu_<Cell>_combined_dataset_test.pt         # Cached tokenized 1:20 test TensorDataset
+```
+
+### 3. Benchmark Sample Statistics (6 Cell Lines)
+
+| Cell Line | Train Pos (20× Aug) | Train Neg | Total Train (`1:1`) | Test Pos | Test Neg | Total Test (`~1:20`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **GM12878** | 38,040 | 37,980 | 76,020 | 211 | 4,220 | 4,431 |
+| **HeLa-S3** | 31,320 | 31,320 | 62,640 | 174 | 3,480 | 3,654 |
+| **HUVEC** | 27,440 | 27,360 | 54,800 | 152 | 3,040 | 3,192 |
+| **IMR90** | 22,580 | 22,500 | 45,080 | 125 | 2,500 | 2,625 |
+| **K562** | 35,600 | 35,550 | 71,150 | 197 | 3,950 | 4,147 |
+| **NHEK** | 23,240 | 23,040 | 46,280 | 129 | 2,560 | 2,689 |
+
+> **Note:** To run on a single cell line (e.g., `K562`), you only need `K562.zip`, `epigenetic_data.zip`, and `nucleotide_transformer_6_kmer_embedding.npy`.
+
+---
+
 ## Quick Start
 
 ### 1. Environment Setup
@@ -102,8 +185,8 @@ Improve-EPINTLM/
 Python 3.9+ and PyTorch 2.0+ with CUDA are recommended.
 
 ```bash
-git clone https://github.com/daoduyphat/Improve-EPINTLM.git
-cd Improve-EPINTLM
+git clone https://github.com/daoduyphat/PLA-EPI.git
+cd PLA-EPI
 pip install -r requirements.txt
 ```
 
@@ -112,15 +195,22 @@ pip install -r requirements.txt
 Generate the 7-D locus geometry and 60-D `500bp` intervening chromatin features (`CTCF`, `DNase`, `H3K27ac`, `H3K4me1`, `H3K4me3`):
 
 ```bash
-python feature_extraction/extract_pla_epi_features.py --dataset_root ./dataset --epigen_root ./dataset/epigenetic_data --out_dir ./clean_locus_500bp_data
+python feature_extraction/extract_pla_epi_features.py \
+    --dataset_root ./dataset \
+    --epigen_root ./dataset/epigenetic_data \
+    --out_dir ./clean_locus_500bp_data
 ```
 
 ### 3. Train `PLA-EPI`
 
-Train `PLA-EPI` on a TargetFinder cell line (e.g., `K562`) using Group-Aware Split 2026 and evaluate on the independent `1:20` test set:
+Train `PLA-EPI` on a TargetFinder cell line (e.g., `K562`) using Group-Aware Split 2026 and evaluate on the independent `1:20` test set (the first run automatically builds and caches `./data/nu_<Cell>_combined_dataset*.pt`):
 
 ```bash
-python train_pla_epi.py --model pla_epi --cell K562 --locus_feat_dir ./clean_locus_500bp_data --epochs 40 --batch_size 16 --accum_steps 16 --fp16
+python train_pla_epi.py \
+    --model pla_epi \
+    --cell K562 \
+    --locus_feat_dir ./clean_locus_500bp_data \
+    --epochs 40 --batch_size 16 --accum_steps 16 --fp16
 ```
 
 ### 4. Re-run `EPINTLM-fixed` Baseline on Split 2026
