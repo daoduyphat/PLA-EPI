@@ -28,9 +28,9 @@
 
 ## Architecture Comparison
 
-| Original `EPINTLM` (`19.21M` Params / `32.2446` GFLOPs) | `EPI-Path` (`11.68M` Params / `2.8853` GFLOPs) |
-| :---: | :---: |
-| ![Original EPINTLM Architecture](fig/EPINTLM-BASE.png) | ![EPI-Path Architecture](fig/EPI-Path.png) |
+| Original `EPINTLM` (`19.21M` Params / `32.2446` GFLOPs) |
+| :---: |
+| ![Original EPINTLM Architecture](fig/EPINTLM-BASE.png) |
 
 ---
 
@@ -80,8 +80,7 @@ Improve-EPINTLM/
 │   ├── misc_utils.py                  # Shared preprocessing utilities
 │   └── seqgendataset.py               # 6-mer DNA tokenization & SeqGenDataset builder
 ├── fig/
-│   ├── EPINTLM-BASE.png               # Original EPINTLM architecture diagram
-│   └── EPI-Path.png                   # EPI-Path architecture diagram
+│   └── EPINTLM-BASE.png               # Original EPINTLM architecture diagram
 ├── model/
 │   ├── __init__.py                    # Model registry (epintlm, epi_path, dec5_2) & build_model()
 │   ├── ema.py                         # Exponential Moving Average (ModelEMA)
