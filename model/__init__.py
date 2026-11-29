@@ -10,12 +10,16 @@ Maintained Architectures:
 from .ema import ModelEMA
 from .epintlm import EPINTLM
 from .pla_epi import (
+    ABLATION_MODES,
     PLAEPI,
     LegNeXt_DEC5_2,
     SmoothAsymmetricHardNegRankingLoss,
     SmoothAsymmetricHardNegRankingLossDEC5_2,
+    apply_ablation_input_masks,
     build_dec5_param_groups,
+    build_pla_epi,
     build_pla_epi_param_groups,
+    get_ablation_model_kwargs,
 )
 
 MODEL_REGISTRY = {
@@ -38,13 +42,17 @@ def build_model(model_name: str = "pla_epi", **kwargs):
 
 
 __all__ = [
+    "ABLATION_MODES",
     "EPINTLM",
     "PLAEPI",
     "LegNeXt_DEC5_2",
     "SmoothAsymmetricHardNegRankingLoss",
     "SmoothAsymmetricHardNegRankingLossDEC5_2",
+    "apply_ablation_input_masks",
+    "build_pla_epi",
     "build_pla_epi_param_groups",
     "build_dec5_param_groups",
+    "get_ablation_model_kwargs",
     "ModelEMA",
     "MODEL_REGISTRY",
     "build_model",

@@ -1195,12 +1195,14 @@ class LegNeXt_DEC5_2(nn.Module):
         lora_rank: int = 8,
         lora_alpha: float = 16.0,
         lora_dropout: float = 0.05,
+        use_dlora: bool = True,
     ):
         super().__init__()
         self.embed_dim = embed_dim
         self.uses_genomic_distance = False
         self.rc_prob = float(rc_prob)
         self.rc_inference = bool(rc_inference)
+        self.use_dlora = bool(use_dlora)
 
         # 1. Biological Reverse-Complement Engine (D-3 Innovation)
         self.rc_engine = ReverseComplementEngine()
@@ -1212,20 +1214,24 @@ class LegNeXt_DEC5_2(nn.Module):
         self.embedding_en.weight = nn.Parameter(embedding_matrix.clone(), requires_grad=False)
         self.embedding_pr.weight = nn.Parameter(embedding_matrix.clone(), requires_grad=False)
 
-        self.lora_en = DLoRAAdapter(
-            num_embeddings=4097,
-            embedding_dim=1280,
-            rank=lora_rank,
-            alpha=lora_alpha,
-            dropout=lora_dropout,
-        )
-        self.lora_pr = DLoRAAdapter(
-            num_embeddings=4097,
-            embedding_dim=1280,
-            rank=lora_rank,
-            alpha=lora_alpha,
-            dropout=lora_dropout,
-        )
+        if self.use_dlora:
+            self.lora_en = DLoRAAdapter(
+                num_embeddings=4097,
+                embedding_dim=1280,
+                rank=lora_rank,
+                alpha=lora_alpha,
+                dropout=lora_dropout,
+            )
+            self.lora_pr = DLoRAAdapter(
+                num_embeddings=4097,
+                embedding_dim=1280,
+                rank=lora_rank,
+                alpha=lora_alpha,
+                dropout=lora_dropout,
+            )
+        else:
+            self.lora_en = None
+            self.lora_pr = None
 
         # 3. Multi-Scale InceptionNeXt-1D Stems with Dual-Pooling SE (M-5 Golden Base)
         stem_kwargs = dict(
@@ -1296,8 +1302,12 @@ class LegNeXt_DEC5_2(nn.Module):
         Executes a single forward pass combining Vocabulary-Fused D-LoRA + D-23 Backbone + Hybrid BAN-ContactNeXt DEC-5.2 Decoder.
         """
         # 1. Foundation Embedding lookup + Vocabulary-Space Fused D-LoRA Adaptation
-        emb_en = self.lora_en.forward_fused(enhancer_ids, self.embedding_en.weight)
-        emb_pr = self.lora_pr.forward_fused(promoter_ids, self.embedding_pr.weight)
+        if self.use_dlora and self.lora_en is not None and self.lora_pr is not None:
+            emb_en = self.lora_en.forward_fused(enhancer_ids, self.embedding_en.weight)
+            emb_pr = self.lora_pr.forward_fused(promoter_ids, self.embedding_pr.weight)
+        else:
+            emb_en = self.embedding_en(enhancer_ids)
+            emb_pr = self.embedding_pr(promoter_ids)
         e_emb = emb_en.permute(0, 2, 1)  # (B, 1280, L_e)
         p_emb = emb_pr.permute(0, 2, 1)  # (B, 1280, L_p)
 
@@ -1416,6 +1426,8 @@ class LocusGeometryEncoder(nn.Module):
     Encodes genomic distance (16-dim Gaussian RBF over log1p(abs_dist))
     concatenated with locus competition + intervening 500bp chromatin features
     (default 67-D -> 16 + 67 = 83-D) -> LayerNorm -> Linear -> SiLU -> Dropout -> Linear(64).
+    When `use_rbf=False`, omits the Gaussian RBF branch (no unused parameters for DDP)
+    and projects the 67-D locus/chromatin features directly.
     """
 
     def __init__(
@@ -1424,20 +1436,27 @@ class LocusGeometryEncoder(nn.Module):
         num_rbf: int = 16,
         out_dim: int = 64,
         dropout: float = 0.15,
+        use_rbf: bool = True,
     ):
         super().__init__()
         self.num_locus_feats = num_locus_feats
         self.num_rbf = num_rbf
         self.out_dim = out_dim
+        self.use_rbf = bool(use_rbf)
 
-        d_min = math.log1p(5e3)
-        d_max = math.log1p(2e6)
-        centers = torch.linspace(d_min, d_max, num_rbf, dtype=torch.float32)
-        spacing = (d_max - d_min) / max(num_rbf - 1, 1)
-        self.register_buffer("rbf_centers", centers, persistent=True)
-        self.log_sigma = nn.Parameter(torch.full((num_rbf,), math.log(spacing), dtype=torch.float32))
+        if self.use_rbf:
+            d_min = math.log1p(5e3)
+            d_max = math.log1p(2e6)
+            centers = torch.linspace(d_min, d_max, num_rbf, dtype=torch.float32)
+            spacing = (d_max - d_min) / max(num_rbf - 1, 1)
+            self.register_buffer("rbf_centers", centers, persistent=True)
+            self.log_sigma = nn.Parameter(torch.full((num_rbf,), math.log(spacing), dtype=torch.float32))
+            in_dim = num_rbf + num_locus_feats
+        else:
+            self.register_buffer("rbf_centers", None, persistent=False)
+            self.log_sigma = None
+            in_dim = num_locus_feats
 
-        in_dim = num_rbf + num_locus_feats
         self.net = nn.Sequential(
             nn.LayerNorm(in_dim),
             nn.Linear(in_dim, out_dim),
@@ -1448,10 +1467,13 @@ class LocusGeometryEncoder(nn.Module):
 
     def forward(self, locus_feats: torch.Tensor) -> torch.Tensor:
         feats_fp32 = torch.nan_to_num(locus_feats.float(), nan=0.0, posinf=50.0, neginf=-50.0)
-        log_dist = feats_fp32[:, 0:1]
-        sigma = torch.exp(self.log_sigma.clamp(min=-7.0, max=2.5)).clamp(min=1e-3, max=10.0).unsqueeze(0)
-        rbf = torch.exp(-0.5 * ((log_dist - self.rbf_centers.unsqueeze(0)) / sigma) ** 2)
-        combined = torch.cat([rbf, feats_fp32], dim=-1).to(dtype=self.net[0].weight.dtype)
+        if self.use_rbf:
+            log_dist = feats_fp32[:, 0:1]
+            sigma = torch.exp(self.log_sigma.clamp(min=-7.0, max=2.5)).clamp(min=1e-3, max=10.0).unsqueeze(0)
+            rbf = torch.exp(-0.5 * ((log_dist - self.rbf_centers.unsqueeze(0)) / sigma) ** 2)
+            combined = torch.cat([rbf, feats_fp32], dim=-1).to(dtype=self.net[0].weight.dtype)
+        else:
+            combined = feats_fp32.to(dtype=self.net[0].weight.dtype)
         return self.net(combined)
 
 
@@ -1461,6 +1483,8 @@ class LocusGeoReadoutHead(HybridBANContactNeXtReadoutHead):
       - Adds a 16-D spatial bias from z_locus to the 2D contact projections (e_16, p_16)
       - Adds residual biases from z_locus to z_cls (64-D) and z_contact (48-D)
       - Appends z_locus (64-D) directly into the unified SwiGLU fusion (352 + 64 = 416-D)
+    When `use_residual_readout=False`, omits the three zero-init residual projection layers
+    (no unused parameters for DDP) and performs plain concatenation of z_locus into SwiGLU.
     """
 
     def __init__(
@@ -1471,6 +1495,7 @@ class LocusGeoReadoutHead(HybridBANContactNeXtReadoutHead):
         drop_path: float = 0.10,
         gem_p: float = 3.0,
         locus_dim: int = 64,
+        use_residual_readout: bool = True,
     ):
         super().__init__(
             embed_dim=embed_dim,
@@ -1479,16 +1504,24 @@ class LocusGeoReadoutHead(HybridBANContactNeXtReadoutHead):
             drop_path=drop_path,
             gem_p=gem_p,
         )
-        self.locus_to_16 = nn.Linear(locus_dim, 16)
-        self.locus_to_cls = nn.Linear(locus_dim, embed_dim)
-        self.locus_to_contact = nn.Linear(locus_dim, 48)
+        self.locus_dim = int(locus_dim)
+        self.use_residual_readout = bool(use_residual_readout)
 
-        nn.init.zeros_(self.locus_to_16.weight)
-        nn.init.zeros_(self.locus_to_16.bias)
-        nn.init.zeros_(self.locus_to_cls.weight)
-        nn.init.zeros_(self.locus_to_cls.bias)
-        nn.init.zeros_(self.locus_to_contact.weight)
-        nn.init.zeros_(self.locus_to_contact.bias)
+        if self.use_residual_readout:
+            self.locus_to_16 = nn.Linear(locus_dim, 16)
+            self.locus_to_cls = nn.Linear(locus_dim, embed_dim)
+            self.locus_to_contact = nn.Linear(locus_dim, 48)
+
+            nn.init.zeros_(self.locus_to_16.weight)
+            nn.init.zeros_(self.locus_to_16.bias)
+            nn.init.zeros_(self.locus_to_cls.weight)
+            nn.init.zeros_(self.locus_to_cls.bias)
+            nn.init.zeros_(self.locus_to_contact.weight)
+            nn.init.zeros_(self.locus_to_contact.bias)
+        else:
+            self.locus_to_16 = None
+            self.locus_to_cls = None
+            self.locus_to_contact = None
 
         self.swiglu1 = SwiGLUBlock(
             in_features=352 + locus_dim,
@@ -1513,14 +1546,16 @@ class LocusGeoReadoutHead(HybridBANContactNeXtReadoutHead):
         B = stacked_norm.size(1)
         if z_locus is None:
             z_locus = torch.zeros(
-                (B, self.locus_to_16.in_features),
+                (B, self.locus_dim),
                 device=stacked_norm.device,
                 dtype=stacked_norm.dtype,
             )
 
         q_cls = self.cls_global.expand(-1, B, -1)
         attn_cls, w_readout = self.cross_attn_global(query=q_cls, key=stacked_norm, value=stacked_norm)
-        z_cls = self.norm_global(q_cls + attn_cls).squeeze(0) + self.locus_to_cls(z_locus)
+        z_cls = self.norm_global(q_cls + attn_cls).squeeze(0)
+        if self.use_residual_readout and self.locus_to_cls is not None:
+            z_cls = z_cls + self.locus_to_cls(z_locus)
         logit_global = self.head_global(z_cls)
 
         u = e_rep.transpose(0, 1).contiguous()
@@ -1530,9 +1565,12 @@ class LocusGeoReadoutHead(HybridBANContactNeXtReadoutHead):
         f_ban, w_ban = self.ban(u, v)
         f_ban_gated = f_ban * self.gate_ban(g)
 
-        locus_16 = self.locus_to_16(z_locus).unsqueeze(1)
-        e_16 = self.proj_e(u) + locus_16
-        p_16 = self.proj_p(v) + locus_16
+        e_16 = self.proj_e(u)
+        p_16 = self.proj_p(v)
+        if self.use_residual_readout and self.locus_to_16 is not None:
+            locus_16 = self.locus_to_16(z_locus).unsqueeze(1)
+            e_16 = e_16 + locus_16
+            p_16 = p_16 + locus_16
 
         e_ch = e_16.transpose(1, 2).unsqueeze(-1)
         p_ch = p_16.transpose(1, 2).unsqueeze(-2)
@@ -1550,7 +1588,8 @@ class LocusGeoReadoutHead(HybridBANContactNeXtReadoutHead):
         z_gem = self.gem_pool(m_refined)
         z_geom = self.contact_geometry(m_refined)
         z_contact, energy_factor = self.contact_fusion(z_gem, z_geom, return_factor=True)
-        z_contact = z_contact + self.locus_to_contact(z_locus)
+        if self.use_residual_readout and self.locus_to_contact is not None:
+            z_contact = z_contact + self.locus_to_contact(z_locus)
 
         if epi_bins is None:
             if enh_bins is not None and pro_bins is not None:
@@ -1618,6 +1657,12 @@ class PLAEPI(LegNeXt_DEC5_2):
     PLA-EPI: Path- and Locus-Aware Enhancer-Promoter Interaction Network.
     LegNeXt-DEC5.2 backbone augmented with Genomic Distance RBF +
     67-D leakage-free locus competition & 500bp intervening chromatin encoder.
+
+    Ablation flags (all default True -> exact 11,676,378-param full PLA-EPI):
+      - `use_locus=False`: backbone-only (omits locus_encoder & keeps 352-D readout head)
+      - `use_rbf=False`: omits 16-D Gaussian RBF distance encoding in LocusGeometryEncoder
+      - `use_dlora=False`: omits D-LoRA adapters on DNA embeddings
+      - `use_residual_readout=False`: omits zero-init residual projections in LocusGeoReadoutHead
     """
 
     def __init__(
@@ -1638,6 +1683,10 @@ class PLAEPI(LegNeXt_DEC5_2):
         lora_alpha: float = 16.0,
         lora_dropout: float = 0.05,
         locus_dim: int = 67,
+        use_locus: bool = True,
+        use_rbf: bool = True,
+        use_dlora: bool = True,
+        use_residual_readout: bool = True,
     ):
         super().__init__(
             embed_dim=embed_dim,
@@ -1655,25 +1704,34 @@ class PLAEPI(LegNeXt_DEC5_2):
             lora_rank=lora_rank,
             lora_alpha=lora_alpha,
             lora_dropout=lora_dropout,
+            use_dlora=use_dlora,
         )
-        self.uses_genomic_distance = True
-        self.uses_locus_features = True
+        self.use_locus = bool(use_locus)
+        self.use_rbf = bool(use_rbf)
+        self.use_residual_readout = bool(use_residual_readout)
+        self.uses_genomic_distance = self.use_locus
+        self.uses_locus_features = self.use_locus
         self.locus_dim = int(locus_dim)
 
-        self.locus_encoder = LocusGeometryEncoder(
-            num_locus_feats=self.locus_dim,
-            num_rbf=16,
-            out_dim=embed_dim,
-            dropout=0.15,
-        )
-        self.readout_head = LocusGeoReadoutHead(
-            embed_dim=embed_dim,
-            num_heads=readout_heads,
-            ban_rank=ban_rank,
-            drop_path=drop_path,
-            gem_p=gem_p,
-            locus_dim=embed_dim,
-        )
+        if self.use_locus:
+            self.locus_encoder = LocusGeometryEncoder(
+                num_locus_feats=self.locus_dim,
+                num_rbf=16,
+                out_dim=embed_dim,
+                dropout=0.15,
+                use_rbf=self.use_rbf,
+            )
+            self.readout_head = LocusGeoReadoutHead(
+                embed_dim=embed_dim,
+                num_heads=readout_heads,
+                ban_rank=ban_rank,
+                drop_path=drop_path,
+                gem_p=gem_p,
+                locus_dim=embed_dim,
+                use_residual_readout=self.use_residual_readout,
+            )
+        else:
+            self.locus_encoder = None
 
     def _resolve_locus_feats(
         self,
@@ -1694,8 +1752,12 @@ class PLAEPI(LegNeXt_DEC5_2):
         dist_data: Optional[torch.Tensor] = None,
         locus_feats: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
-        emb_en = self.lora_en.forward_fused(e_ids, self.embedding_en.weight)
-        emb_pr = self.lora_pr.forward_fused(p_ids, self.embedding_pr.weight)
+        if self.use_dlora and self.lora_en is not None and self.lora_pr is not None:
+            emb_en = self.lora_en.forward_fused(e_ids, self.embedding_en.weight)
+            emb_pr = self.lora_pr.forward_fused(p_ids, self.embedding_pr.weight)
+        else:
+            emb_en = self.embedding_en(e_ids)
+            emb_pr = self.embedding_pr(p_ids)
         e_emb = emb_en.permute(0, 2, 1)
         p_emb = emb_pr.permute(0, 2, 1)
 
@@ -1718,20 +1780,29 @@ class PLAEPI(LegNeXt_DEC5_2):
         stacked = torch.cat([e_rep, p_rep, gene_token], dim=0)
         stacked_norm = self.norm_stacked(stacked)
 
-        resolved_locus = self._resolve_locus_feats(
-            e_ids.size(0), e_ids.device, dist_data, locus_feats
-        )
-        z_locus = self.locus_encoder(resolved_locus)
-
-        probs, readout_dict = self.readout_head(
-            stacked_norm,
-            e_rep,
-            p_rep,
-            gene_token,
-            enh_bins=enh_bins,
-            pro_bins=pro_bins,
-            z_locus=z_locus,
-        )
+        if self.use_locus and self.locus_encoder is not None:
+            resolved_locus = self._resolve_locus_feats(
+                e_ids.size(0), e_ids.device, dist_data, locus_feats
+            )
+            z_locus = self.locus_encoder(resolved_locus)
+            probs, readout_dict = self.readout_head(
+                stacked_norm,
+                e_rep,
+                p_rep,
+                gene_token,
+                enh_bins=enh_bins,
+                pro_bins=pro_bins,
+                z_locus=z_locus,
+            )
+        else:
+            probs, readout_dict = self.readout_head(
+                stacked_norm,
+                e_rep,
+                p_rep,
+                gene_token,
+                enh_bins=enh_bins,
+                pro_bins=pro_bins,
+            )
 
         attn_dict = {
             "w_e_self": w_e_self,
@@ -1915,6 +1986,65 @@ def build_legnext_dec5_2(**kwargs) -> LegNeXt_DEC5_2:
 build_pla_epi_param_groups = build_dec5_param_groups
 
 
-def build_pla_epi(**kwargs) -> PLAEPI:
-    """Factory for PLA-EPI (`--model pla_epi`)."""
-    return PLAEPI(**kwargs)
+ABLATION_MODES: Tuple[str, ...] = (
+    "full",
+    "no_locus",
+    "locus7_only",
+    "no_spatial8",
+    "path60_only",
+    "no_epigen55",
+    "no_dlora",
+    "simple_concat",
+    "bce_only",
+)
+
+
+def get_ablation_model_kwargs(ablation: str = "full") -> Dict[str, object]:
+    """Return `PLAEPI` constructor kwargs for a given ablation mode."""
+    mode = str(ablation).strip().lower()
+    if mode not in ABLATION_MODES:
+        raise ValueError(f"Unknown ablation mode '{ablation}'. Expected one of {ABLATION_MODES}.")
+    if mode == "no_locus":
+        return {"use_locus": False}
+    if mode == "path60_only":
+        return {"use_rbf": False}
+    if mode == "no_dlora":
+        return {"use_dlora": False}
+    if mode == "simple_concat":
+        return {"use_rbf": False, "use_residual_readout": False}
+    return {}
+
+
+def apply_ablation_input_masks(
+    ablation: str,
+    g_data: torch.Tensor,
+    locus_feats: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Apply deterministic input zero-masking for a given ablation mode (used in both train & eval)."""
+    mode = str(ablation).strip().lower()
+    if mode == "full" or mode in ("no_dlora", "simple_concat", "bce_only"):
+        return g_data, locus_feats
+    if mode == "no_locus":
+        return g_data, torch.zeros_like(locus_feats)
+    if mode == "locus7_only":
+        masked = locus_feats.clone()
+        masked[:, 7:67] = 0.0
+        return g_data, masked
+    if mode == "no_spatial8":
+        masked = locus_feats.clone()
+        masked[:, 27:67] = 0.0
+        return g_data, masked
+    if mode == "path60_only":
+        masked = locus_feats.clone()
+        masked[:, 0:7] = 0.0
+        return g_data, masked
+    if mode == "no_epigen55":
+        return torch.zeros_like(g_data), locus_feats
+    raise ValueError(f"Unknown ablation mode '{ablation}'. Expected one of {ABLATION_MODES}.")
+
+
+def build_pla_epi(ablation: str = "full", **kwargs) -> PLAEPI:
+    """Factory for PLA-EPI (`--model pla_epi`), with optional ablation configuration."""
+    ablation_kwargs = get_ablation_model_kwargs(ablation)
+    ablation_kwargs.update(kwargs)
+    return PLAEPI(**ablation_kwargs)

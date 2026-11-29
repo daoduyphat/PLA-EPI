@@ -40,13 +40,16 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from model import (
+    ABLATION_MODES,
     ModelEMA,
     PLAEPI,
     SmoothAsymmetricHardNegRankingLoss,
+    apply_ablation_input_masks,
     build_model,
     build_pla_epi_param_groups,
+    get_ablation_model_kwargs,
 )
-from model.epintlm import require_embedding_file
+from model.epintlm import BCELossSafe, require_embedding_file
 from train import (
     GroupBalancedSampler,
     _amp_autocast,
@@ -108,6 +111,7 @@ def evaluate_pla_epi(
     device: torch.device,
     use_rc: bool = True,
     fp16: bool = True,
+    ablation: str = "full",
 ) -> Dict[str, float]:
     raw_m = model.module if hasattr(model, "module") else model
     raw_m.eval()
@@ -121,6 +125,7 @@ def evaluate_pla_epi(
     with torch.no_grad():
         for batch in dataloader:
             e_ids, p_ids, g_data, dist_data, locus_feats, labels = _unpack_withincell_batch(batch, device)
+            g_data, locus_feats = apply_ablation_input_masks(ablation, g_data, locus_feats)
             with _amp_autocast(device, fp16):
                 probs, attn_dict = _forward_pla_epi(
                     raw_m, raw_m, e_ids, p_ids, g_data, dist_data, locus_feats, use_rc=use_rc
@@ -325,6 +330,13 @@ def parse_args() -> argparse.Namespace:
         choices=["pla_epi", "plaepi", "pla-epi"],
         help="Model architecture to train (default: pla_epi)",
     )
+    parser.add_argument(
+        "--ablation",
+        type=str,
+        default="full",
+        choices=list(ABLATION_MODES),
+        help="Ablation mode (default: full)",
+    )
     parser.add_argument("--cell", type=str, default="K562", help="Target cell line (default: K562)")
     parser.add_argument("--epochs", type=int, default=40, help="Total training epochs (default: 40)")
     parser.add_argument("--batch_size", type=int, default=32, help="Batch size per GPU (default: 32)")
@@ -361,16 +373,26 @@ def main() -> None:
     is_distributed, local_rank, global_rank, world_size, device = _init_distributed(args.device)
     is_main = (global_rank == 0)
 
-    output_dir = args.output_dir if args.output_dir else f"./{args.cell}_PLA_EPI_Outputs"
+    if args.ablation == "no_dlora":
+        args.unfreeze_epoch = -1
+
+    if args.output_dir:
+        output_dir = args.output_dir
+    elif args.ablation != "full":
+        output_dir = f"./{args.cell}_PLA_EPI_{args.ablation}_Outputs"
+    else:
+        output_dir = f"./{args.cell}_PLA_EPI_Outputs"
+
     if is_main:
         os.makedirs(output_dir, exist_ok=True)
         effective_batch = args.batch_size * world_size * args.accum_steps
         print("=" * 72, flush=True)
-        print(f"[WITHIN-CELL] PLA-EPI ({args.model}) | Cell: {args.cell}", flush=True)
+        print(f"[WITHIN-CELL] PLA-EPI ({args.model}) | Cell: {args.cell} | Ablation: {args.ablation}", flush=True)
         print(f"[CONFIG] Device: {device} (World Size: {world_size}) | Epochs: {args.epochs}", flush=True)
         print(
             f"[CONFIG] Batch/GPU: {args.batch_size} (x{world_size} GPUs x{args.accum_steps} accum = {effective_batch}) | "
-            f"FP16: {args.fp16} | LR: {args.lr} -> {args.fine_tune_lr} (emb_ratio={args.emb_lr_ratio})",
+            f"FP16: {args.fp16} | LR: {args.lr} -> {args.fine_tune_lr} (emb_ratio={args.emb_lr_ratio}) | "
+            f"Unfreeze Ep: {args.unfreeze_epoch}",
             flush=True,
         )
         print("=" * 72, flush=True)
@@ -387,7 +409,8 @@ def main() -> None:
         num_workers=args.num_workers,
     )
 
-    model: nn.Module = build_model(args.model).to(device)
+    model_kwargs = get_ablation_model_kwargs(args.ablation)
+    model: nn.Module = build_model(args.model, **model_kwargs).to(device)
 
     if is_distributed:
         orig_bn_types = {
@@ -412,18 +435,21 @@ def main() -> None:
         trainable_params = sum(p.numel() for p in raw_model.parameters() if p.requires_grad)
         print(f"[PARAMS] Total: {total_params:,} | Initial Trainable: {trainable_params:,}", flush=True)
 
-    criterion = SmoothAsymmetricHardNegRankingLoss(
-        pos_weight=1.0,
-        label_smoothing=0.0,
-        logit_reg=1e-4,
-        lambda_hard_neg=0.25,
-        gamma_neg=1.5,
-        margin=1.0,
-        temperature=0.5,
-        tau0=3.0,
-        tau_max=6.0,
-        lambda_rank=0.15,
-    ).to(device)
+    if args.ablation == "bce_only":
+        criterion: nn.Module = BCELossSafe().to(device)
+    else:
+        criterion = SmoothAsymmetricHardNegRankingLoss(
+            pos_weight=1.0,
+            label_smoothing=0.0,
+            logit_reg=1e-4,
+            lambda_hard_neg=0.25,
+            gamma_neg=1.5,
+            margin=1.0,
+            temperature=0.5,
+            tau0=3.0,
+            tau_max=6.0,
+            lambda_rank=0.15,
+        ).to(device)
     val_criterion = nn.BCEWithLogitsLoss().to(device)
 
     optimizer = torch.optim.Adam(
@@ -504,6 +530,7 @@ def main() -> None:
 
         for step, batch in enumerate(train_loader):
             e_ids, p_ids, g_data, dist_data, locus_feats, labels = _unpack_withincell_batch(batch, device)
+            g_data, locus_feats = apply_ablation_input_masks(args.ablation, g_data, locus_feats)
             with _amp_autocast(device, args.fp16):
                 probs, attn_dict = _forward_pla_epi(
                     model, raw_model, e_ids, p_ids, g_data, dist_data, locus_feats, use_rc=True
@@ -542,7 +569,9 @@ def main() -> None:
             avg_train_loss = train_loss / max(num_steps, 1)
 
         if is_main:
-            val_metrics = evaluate_pla_epi(raw_model, val_loader, val_criterion, device, use_rc=False, fp16=args.fp16)
+            val_metrics = evaluate_pla_epi(
+                raw_model, val_loader, val_criterion, device, use_rc=False, fp16=args.fp16, ablation=args.ablation
+            )
             epoch_record: Dict[str, object] = {
                 "Epoch": epoch + 1,
                 "Train_Loss": avg_train_loss,
@@ -553,8 +582,12 @@ def main() -> None:
             }
 
             if test_loader is not None:
-                test_metrics_raw = evaluate_pla_epi(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
-                test_metrics_ema = evaluate_pla_epi(ema.ema_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
+                test_metrics_raw = evaluate_pla_epi(
+                    raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16, ablation=args.ablation
+                )
+                test_metrics_ema = evaluate_pla_epi(
+                    ema.ema_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16, ablation=args.ablation
+                )
                 best_candidate = _select_ema_or_raw_candidate(test_metrics_raw, test_metrics_ema, target_auroc, target_aupr)
                 test_metrics = test_metrics_ema if best_candidate == "ema" else test_metrics_raw
                 best_candidate_model = ema.ema_model if best_candidate == "ema" else raw_model
@@ -631,11 +664,14 @@ def main() -> None:
     if is_main and test_loader is not None:
         if os.path.exists(best_ckpt_path):
             raw_model.load_state_dict(torch.load(best_ckpt_path, map_location=device, weights_only=False))
-        final_test_metrics = evaluate_pla_epi(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
+        final_test_metrics = evaluate_pla_epi(
+            raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16, ablation=args.ablation
+        )
 
         benchmark_payload = {
             "Cell_Line": args.cell,
             "Arch": "PLAEPI",
+            "Ablation": args.ablation,
             "Best_Epoch": int(best_epoch),
             "Best_Candidate": best_candidate_overall,
             "AUROC": float(final_test_metrics["AUROC"]),
