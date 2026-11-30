@@ -28,6 +28,10 @@
 
 ## Architecture Comparison
 
+| **`PLA-EPI` (`11.68M` Params / `2.8853` GFLOPs — `11.18×` lighter)** |
+| :---: |
+| ![PLA-EPI Architecture](fig/PLA-EPI.png) |
+
 | Original `EPINTLM` (`19.21M` Params / `32.2446` GFLOPs) |
 | :---: |
 | ![Original EPINTLM Architecture](fig/EPINTLM-BASE.png) |
@@ -80,7 +84,8 @@ PLA-EPI/
 │   ├── misc_utils.py                  # Shared preprocessing utilities
 │   └── seqgendataset.py               # 6-mer DNA tokenization & SeqGenDataset builder
 ├── fig/
-│   └── EPINTLM-BASE.png               # Original EPINTLM architecture diagram
+│   ├── EPINTLM-BASE.png               # Original EPINTLM architecture diagram
+│   └── PLA-EPI.png                    # PLA-EPI architecture diagram
 ├── model/
 │   ├── __init__.py                    # Model registry (epintlm, pla_epi, dec5_2) & build_model()
 │   ├── ema.py                         # Exponential Moving Average (ModelEMA)
