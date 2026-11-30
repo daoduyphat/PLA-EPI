@@ -25,6 +25,8 @@ __pycache__/
 # Datasets and training outputs
 dataset/
 data/
+!original_epintlm/data/
+!original_epintlm/data/**
 epigenetic_data/
 epigenetic_features/
 outputs/

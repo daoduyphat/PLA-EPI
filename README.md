@@ -7,7 +7,7 @@
 ## Core Contributions
 
 1. **Audit & Leakage-Free Benchmark (`Group-Aware Split 2026` + Independent `1:20` Test)**
-   A systematic audit of the original `langiocn/EPINTLM` codebase ([`trainepintlm.py`](https://github.com/langiocn/EPINTLM/blob/main/trainepintlm.py)) revealed four methodological issues:
+   A systematic audit of the original `langiocn/EPINTLM` codebase (archived verbatim in [`original_epintlm/trainepintlm.py`](original_epintlm/trainepintlm.py) and [`langiocn/EPINTLM`](https://github.com/langiocn/EPINTLM/blob/main/trainepintlm.py)) revealed four methodological issues:
    - *(i)* `prepare_data()` (lines **416–446**) did not load or evaluate the independent `1:20` imbalanced test set (`*_combined_dataset_test.pt`).
    - *(ii)* `validate()` (line **367**) was never invoked inside the training loop; `train_epoch()` returned training-batch metrics under `val_aupr`/`val_auc` to select `best_model.pt` (lines **537–539, 572–584**).
    - *(iii)* Published metrics (e.g., `NHEK` `0.9850 / 0.9070`) originated from the `1:1` balanced split rather than the realistic `1:20` imbalanced setting.
@@ -86,6 +86,12 @@ PLA-EPI/
 │   ├── ema.py                         # Exponential Moving Average (ModelEMA)
 │   ├── epintlm.py                     # Original EPINTLM baseline architecture
 │   └── pla_epi.py                     # PLAEPI architecture, LocusGeometryEncoder & ranking loss
+├── original_epintlm/                  # Verbatim archive of langiocn/EPINTLM for audit reproducibility
+│   ├── trainepintlm.py                # Original training script (4 documented methodological issues)
+│   ├── testepintlm.py                 # Original evaluation script
+│   ├── model/epintlm.py               # Original model definition
+│   ├── feature_extraction/            # Original feature extraction scripts
+│   └── data/                          # Original HeLa-S3 test files from langiocn/EPINTLM
 ├── .gitignore
 ├── nucleotide_transformer_6_kmer_embedding.npy  # Pretrained 6-mer DNA embedding (4096 x 1280, bundled)
 ├── README.md
