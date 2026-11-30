@@ -98,16 +98,16 @@ PLA-EPI/
 
 ## Dataset Preparation & Directory Structure
 
-All benchmark datasets, pre-computed epigenomic tracks, and pretrained 6-mer DNA embeddings are hosted on **[Google Drive (`datasets/`)](https://drive.google.com/drive/folders/1Q82rEJX-E6NtmQIP-DDmIBKWszNasygE)**.
+The pretrained 6-mer DNA embedding (`nucleotide_transformer_6_kmer_embedding.npy`) is bundled directly in this repository. For access to the full 6-cell TargetFinder benchmark archives and pre-computed epigenomic tracks, please contact the author at **daoduyphat066@gmail.com**.
 
-### 1. Downloadable Archives & Purpose
+### 1. Dataset Archives & Purpose
 
-| File on Google Drive | Required? | What It Contains | Role in the Pipeline |
+| Dataset Archive / File | Required? | What It Contains | Role in the Pipeline |
 | :--- | :---: | :--- | :--- |
 | **`<Cell>.zip`** (`GM12878`, `HeLa-S3`, `HUVEC`, `IMR90`, `K562`, `NHEK`) | **Required** | Per-cell train/test DNA FASTA (`3,000 bp` enhancer, `2,000 bp` promoter), binary labels, BED coordinates (`enhancers.bed`, `promoters.bed`, `tss.bed`, `<Cell>.csv`), and endpoint epigenomic tensors (`<Cell>_gene_data_{train,test}.pt`). | Primary input for both 67-D feature extraction (`extract_pla_epi_features.py`) and training/evaluation (`train_pla_epi.py`, `train.py`). |
 | **`epigenetic_data.zip`** | **Required for `PLA-EPI`** | Whole-genome `500bp`-binned chromatin tracks (`<Cell>_{CTCF,DNase,H3K27ac,H3K4me1,H3K4me3}.500bp.pt`) for all 6 cell lines, endpoint `gene_data` copies, and `raw_peaks/` ENCODE peak files. | Required by `extract_pla_epi_features.py` to compute the 60-D intervening chromatin path features between enhancer and promoter. |
 | **`epigenetic_features.zip`** | Optional | Lightweight folder containing only endpoint epigenomic tensors (`<Cell>_gene_data_{train,test}.pt`, shape `(N, 55)`) for all 6 cell lines. | Fast drop-in for `--epigenetic_dir` when running `EPINTLM` baseline (`train.py`) or training `PLA-EPI` on disk-constrained environments (e.g., Kaggle/Colab) once 67-D features are already extracted. |
-| **`nucleotide_transformer_6_kmer_embedding.npy`** | **Included in Repo** | Pretrained Nucleotide Transformer 6-mer embedding matrix (`(4096, 1280)` float32, 20 MB; a 4097th zero-padding row is appended automatically at load time). | Already bundled at the repository root (no separate download required; backup copy also hosted on Drive). |
+| **`nucleotide_transformer_6_kmer_embedding.npy`** | **Included in Repo** | Pretrained Nucleotide Transformer 6-mer embedding matrix (`(4096, 1280)` float32, 20 MB; a 4097th zero-padding row is appended automatically at load time). | Already bundled at the repository root (no separate download required). |
 
 ### 2. Expected Local Folder Layout
 

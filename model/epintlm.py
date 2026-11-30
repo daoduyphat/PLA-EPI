@@ -26,7 +26,7 @@ def require_embedding_file() -> str:
         raise FileNotFoundError(
             f"Missing required pretrained 6-mer embedding file '{emb_path}'. "
             "Place 'nucleotide_transformer_6_kmer_embedding.npy' in the repository root "
-            "(included in the PLA-EPI GitHub repo or downloadable from the Google Drive datasets folder)."
+            "(included in the PLA-EPI GitHub repository; for dataset access contact daoduyphat066@gmail.com)."
         )
     if os.path.getsize(emb_path) == 0:
         raise ValueError(
