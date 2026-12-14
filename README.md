@@ -73,6 +73,16 @@ All Split 2026 results (`EPINTLM-fixed (2026)` and `PLA-EPI (2026)`) are evaluat
 
 ---
 
+## Motif Interpretability (`TOMTOM` / `JASPAR 2024 Vertebrates`)
+
+Cross-attention and gradient-guided DNA motifs extracted from trained `PLA-EPI` checkpoints (`extract_motifs_meme.py`) and matched against `JASPAR2024_CORE_vertebrates_non-redundant_v2`:
+
+| **6-Cell Vertebrate Transcription Factor Motif Alignments (`PLA-EPI`)** |
+| :---: |
+| ![PLA-EPI 6-Cell Motifs](fig/PLA_EPI_Motifs_6Cells_Figure.png) |
+
+---
+
 ## Repository Structure
 
 ```text
@@ -86,7 +96,8 @@ PLA-EPI/
 ├── fig/
 │   ├── LocusGeoReadoutHead.png        # LocusGeoReadoutHead (416-D fusion) diagram
 │   ├── LocusGeometryEncoder.png       # LocusGeometryEncoder (67-D -> 64-D) diagram
-│   └── PLA-EPI.png                    # PLA-EPI main architecture diagram
+│   ├── PLA-EPI.png                    # PLA-EPI main architecture diagram
+│   └── PLA_EPI_Motifs_6Cells_Figure.png # 6-cell TOMTOM/JASPAR2024 motif alignments
 ├── model/
 │   ├── __init__.py                    # Model registry (epintlm, pla_epi, dec5_2) & build_model()
 │   ├── ema.py                         # Exponential Moving Average (ModelEMA)
