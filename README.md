@@ -32,6 +32,10 @@
 | :---: |
 | ![PLA-EPI Architecture](fig/PLA-EPI.png) |
 
+| `LocusGeometryEncoder` (`67-D → 64-D`) | `LocusGeoReadoutHead` (`416-D Fusion`) |
+| :---: | :---: |
+| ![LocusGeometryEncoder](fig/LocusGeometryEncoder.png) | ![LocusGeoReadoutHead](fig/LocusGeoReadoutHead.png) |
+
 ---
 
 ## 6-Cell TargetFinder Benchmark
@@ -80,7 +84,9 @@ PLA-EPI/
 │   ├── misc_utils.py                  # Shared preprocessing utilities
 │   └── seqgendataset.py               # 6-mer DNA tokenization & SeqGenDataset builder
 ├── fig/
-│   └── PLA-EPI.png                    # PLA-EPI architecture diagram
+│   ├── LocusGeoReadoutHead.png        # LocusGeoReadoutHead (416-D fusion) diagram
+│   ├── LocusGeometryEncoder.png       # LocusGeometryEncoder (67-D -> 64-D) diagram
+│   └── PLA-EPI.png                    # PLA-EPI main architecture diagram
 ├── model/
 │   ├── __init__.py                    # Model registry (epintlm, pla_epi, dec5_2) & build_model()
 │   ├── ema.py                         # Exponential Moving Average (ModelEMA)
