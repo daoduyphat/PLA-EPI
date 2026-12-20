@@ -179,6 +179,7 @@ def load_withincell_pla_epi(
     world_size: int = 1,
     global_rank: int = 0,
     num_workers: int = 2,
+    seed: int = 2026,
 ) -> Tuple[DataLoader, DataLoader, Optional[DataLoader], GroupBalancedSampler]:
     """
     Build/load `./data/nu_{cell}_combined_dataset.pt`, pair with `{cell}_train_clean_locus67.pt`
@@ -273,7 +274,7 @@ def load_withincell_pla_epi(
         train_idx=train_idx,
         k_pos=4,
         neg_ratio=4,
-        seed=2026,
+        seed=seed,
         num_replicas=world_size if is_distributed else 1,
         rank=global_rank if is_distributed else 0,
     )
@@ -407,6 +408,7 @@ def main() -> None:
         world_size=world_size,
         global_rank=global_rank,
         num_workers=args.num_workers,
+        seed=args.seed,
     )
 
     model_kwargs = get_ablation_model_kwargs(args.ablation)
