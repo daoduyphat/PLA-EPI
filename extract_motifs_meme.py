@@ -264,15 +264,15 @@ def write_meme_file(out_path: str, motifs: List[Tuple[str, np.ndarray, int]], pr
 def main() -> None:
     parser = argparse.ArgumentParser(description="Extract PLA-EPI motifs into MEME format for TOMTOM.")
     parser.add_argument("--cells", nargs="+", default=DEFAULT_CELLS)
-    parser.add_argument("--ckpt_root", type=str, default=r"E:\EPINTLM\outputs\04_Breakthrough_AntiLeakage")
-    parser.add_argument("--dataset_root", type=str, default=r"E:\EPINTLM\dataset")
-    parser.add_argument("--epigen_dir", type=str, default=r"E:\EPINTLM\dataset\epigenetic_features")
+    parser.add_argument("--ckpt_root", type=str, default="./outputs/04_Baseline_V1_Outputs")
+    parser.add_argument("--dataset_root", type=str, default="./dataset")
+    parser.add_argument("--epigen_dir", type=str, default="./dataset/epigenetic_data")
     parser.add_argument(
         "--locus_feat_dir",
         type=str,
-        default=r"C:\Users\ADMIN\.gemini\antigravity\brain\62b54efb-d3d8-4b23-86ca-6f53b594ae3c\scratch\clean_locus_500bp_data",
+        default="./clean_locus_500bp_data",
     )
-    parser.add_argument("--out_dir", type=str, default=r"E:\EPINTLM\outputs\motifs_meme")
+    parser.add_argument("--out_dir", type=str, default="./outputs/motifs")
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--width", type=int, default=10)
     parser.add_argument("--num_motifs", type=int, default=8)

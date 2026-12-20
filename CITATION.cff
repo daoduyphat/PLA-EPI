@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+title: "PLA-EPI: Path- and Locus-Aware Enhancer-Promoter Interaction Network"
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+authors:
+  - family-names: "Dao Duy"
+    given-names: "Phat"
+repository-code: "https://github.com/daoduyphat/PLA-EPI"
+license: MIT
+year: 2026
+keywords:
+  - enhancer-promoter interaction
+  - deep learning
+  - chromatin
+  - genomics
+  - targetfinder

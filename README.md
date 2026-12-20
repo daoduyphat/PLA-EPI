@@ -57,7 +57,7 @@ All Split 2026 results (`EPINTLM-fixed (2026)` and `PLA-EPI (2026)`) are evaluat
 | **IMR90** | `EPINTLM-fixed (2026)` | 0.9190 / 0.7517 |
 | **IMR90** | **`PLA-EPI (2026)`** | **0.9417 / 0.7797** |
 | **K562** | `EPINTLM (Random)` | 0.947 / 0.771 |
-| **K562** | `EPINTLM-fixed (2026)` | 0.9343 / 0.7963 |
+| **K562** | `EPINTLM-fixed (2026)` | 0.9479 / 0.8154 |
 | **K562** | **`PLA-EPI (2026)`** | **0.9589 / 0.8188** |
 | **NHEK** | `EPINTLM (Random)` | 0.985 / 0.907 |
 | **NHEK** | `EPINTLM-fixed (2026)` | 0.9527 / 0.8654 |
@@ -68,8 +68,17 @@ All Split 2026 results (`EPINTLM-fixed (2026)` and `PLA-EPI (2026)`) are evaluat
 | Model | 6-Cell Average (AUROC / AUPR) | Total Parameters | Complexity (GFLOPs) |
 | :--- | :---: | :---: | :---: |
 | `EPINTLM (Random)` | 0.9492 / 0.7983 | `19.21 M` | `32.2446` |
-| `EPINTLM-fixed (2026)` | 0.9414 / 0.8047 | `19.21 M` | `32.2446` |
-| **`PLA-EPI (2026)`** | **0.9564 / 0.8296** | **`11.68 M` (`11,676,378`)** | **`2.8853` (`-91.05%`, `11.18×` lighter)** |
+| `EPINTLM-fixed (2026)` | 0.9436 / 0.8079 | `19.21 M` | `32.2446` |
+| **`PLA-EPI (2026)`** | **0.9564 / 0.8230** | **`11.68 M` (`11,676,378`)** | **`2.8853` (`-91.05%`, `11.18×` lighter)** |
+
+### Cross-Cell Generalization (Held-Out K562, `1:20` Test)
+
+| Model | Protocol | AUROC | AUPR | F1 | MCC |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `EPINTLM-fixed` | 5-to-1 | 0.8029 | 0.3204 | 0.2573 | 0.3199 |
+| `DEC5.2 (Control)` | 4-to-1-to-1 | 0.7994 | 0.2976 | 0.3307 | 0.2981 |
+| `DEC5.2 + FiLM-GRL` | 4-to-1-to-1 | 0.7586 | 0.2210 | 0.2843 | 0.2486 |
+| **`PLA-EPI`** | **4-to-1-to-1** | **0.8592** | **0.3754** | **0.3478** | **0.3451** |
 
 ---
 
@@ -94,10 +103,13 @@ PLA-EPI/
 │   ├── misc_utils.py                  # Shared preprocessing utilities
 │   └── seqgendataset.py               # 6-mer DNA tokenization & SeqGenDataset builder
 ├── fig/
-│   ├── LocusGeoReadoutHead.png        # LocusGeoReadoutHead (416-D fusion) diagram
-│   ├── LocusGeometryEncoder.png       # LocusGeometryEncoder (67-D -> 64-D) diagram
-│   ├── PLA-EPI.png                    # PLA-EPI main architecture diagram
-│   └── PLA_EPI_Motifs_6Cells_Figure.png # 6-cell TOMTOM/JASPAR2024 motif alignments
+│   ├── LocusGeoReadoutHead.png                    # LocusGeoReadoutHead (416-D fusion) diagram
+│   ├── LocusGeometryEncoder.png                   # LocusGeometryEncoder (67-D -> 64-D) diagram
+│   ├── PLA-EPI.png                                # PLA-EPI main architecture diagram
+│   ├── PLA_EPI_Intervening_Mark_Importance.png    # Intervening chromatin mark importance ablation
+│   ├── PLA_EPI_Motifs_6Cells_Figure.png           # 6-cell TOMTOM/JASPAR2024 motif alignments
+│   ├── PLA_EPI_ROC_PR_6Cells.png                  # 6-cell ROC & PR curves (PLA-EPI vs. EPINTLM-fixed)
+│   └── PLA_EPI_Tier1_Attribution_Heatmap.png      # Tier-1 zero-retrain ablation & attribution heatmap
 ├── model/
 │   ├── __init__.py                    # Model registry (epintlm, pla_epi, dec5_2) & build_model()
 │   ├── ema.py                         # Exponential Moving Average (ModelEMA)
@@ -110,11 +122,16 @@ PLA-EPI/
 │   ├── feature_extraction/            # Original feature extraction scripts
 │   └── data/                          # Original HeLa-S3 test files from langiocn/EPINTLM
 ├── .gitignore
-├── nucleotide_transformer_6_kmer_embedding.npy  # Pretrained 6-mer DNA embedding (4096 x 1280, bundled)
+├── CITATION.cff                                   # Citation metadata (CFF 1.2.0)
+├── eval_ablation_attribution.py                   # Tier-1 zero-retrain ablation & feature attribution
+├── eval_paper_extras.py                           # DeLong, paired bootstrap, latency/VRAM & ROC/PR plots
+├── extract_motifs_meme.py                         # Cross-attention & gradient motif extraction (.meme)
+├── LICENSE                                        # MIT License
+├── nucleotide_transformer_6_kmer_embedding.npy    # Pretrained 6-mer DNA embedding (4096 x 1280, bundled)
 ├── README.md
-├── requirements.txt                   # Python dependencies
-├── train.py                           # Leakage-free Split 2026 baseline training & 1:20 evaluation
-└── train_pla_epi.py                   # PLA-EPI training & 1:20 evaluation pipeline
+├── requirements.txt                               # Python dependencies
+├── train.py                                       # Leakage-free Split 2026 baseline training & 1:20 evaluation
+└── train_pla_epi.py                               # PLA-EPI training & 1:20 evaluation pipeline
 ```
 
 ---
@@ -244,3 +261,43 @@ Reproduce the leakage-free `EPINTLM-fixed` baseline on Group-Aware Split 2026:
 ```bash
 python train.py --cell K562 --model epintlm --epochs 40 --batch_size 16 --accum_steps 16 --fp16
 ```
+
+### 5. Post-Hoc Evaluation, Statistical Significance & Motif Extraction
+
+Run Tier-1 zero-retrain ablation and feature attribution across trained `PLA-EPI` checkpoints:
+
+```bash
+python eval_ablation_attribution.py \
+    --ckpt_root ./outputs/pla_epi \
+    --dataset_root ./dataset \
+    --locus_feat_dir ./clean_locus_500bp_data \
+    --out_json ./ablation_tier1_attribution.json
+```
+
+Compute DeLong AUROC p-values, paired bootstrap (N=1000) AUPR/AUROC p-values, GPU latency/VRAM, and 6-cell ROC/PR plots (`PLA-EPI` vs. `EPINTLM-fixed`):
+
+```bash
+python eval_paper_extras.py \
+    --data-dir ./dataset/epigenetic_features \
+    --locus67-dir ./clean_locus_500bp_data \
+    --pla-ckpt-root ./outputs/pla_epi \
+    --base-ckpt-root ./outputs/epintlm_fixed \
+    --out-dir ./paper_extras_outputs
+```
+
+Extract cross-attention and gradient-guided DNA motifs in `.meme` format for `TOMTOM` / `JASPAR 2024`:
+
+```bash
+python extract_motifs_meme.py \
+    --ckpt_root ./outputs/pla_epi \
+    --dataset_root ./dataset \
+    --epigen_dir ./dataset/epigenetic_features \
+    --locus_feat_dir ./clean_locus_500bp_data \
+    --out_dir ./outputs/motifs_meme
+```
+
+---
+
+## License & Citation
+
+This project is licensed under the [MIT License](LICENSE). If you use `PLA-EPI` in your research, please cite this repository via [`CITATION.cff`](CITATION.cff).

@@ -345,7 +345,7 @@ def parse_args():
     parser.add_argument("--weight_decay", type=float, default=0.001, help="Adam weight decay (default: 0.001)")
     parser.add_argument("--lr_milestone", type=int, default=25, help="Epoch milestone to drop learning rate by gamma=0.1 (default: 25)")
     parser.add_argument("--data_path", type=str, default="", help="Path to preprocessed .pt dataset")
-    parser.add_argument("--epigenetic_dir", type=str, default="/content/epigenetic_features", help="Path to epigenetic features directory")
+    parser.add_argument("--epigenetic_dir", type=str, default="./dataset/epigenetic_features", help="Path to epigenetic features directory")
     parser.add_argument("--output_dir", type=str, default="", help="Directory to save logs and checkpoints")
     parser.add_argument("--resume", type=str, default="", help="Path to latest_checkpoint.pt to resume training")
     parser.add_argument("--seed", type=int, default=2026, help="Random seed")

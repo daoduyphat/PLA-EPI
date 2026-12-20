@@ -31,6 +31,8 @@ epigenetic_data/
 epigenetic_features/
 outputs/
 EPINTLM_Checkpoints/
+clean_locus_500bp_data/
+paper_extras_summary.json
 
 # Kaggle / Colab / temporary run directories
 api_kaggle/
