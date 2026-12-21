@@ -1,5 +1,9 @@
 # PLA-EPI: Path- and Locus-Aware Enhancer–Promoter Interaction Network
 
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
+[![PyTorch 2.0+](https://img.shields.io/badge/PyTorch-2.0%2B-EE4C2C.svg)](https://pytorch.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-4CAF50.svg)](LICENSE)
+
 **PLA-EPI** is a lightweight, leakage-free deep learning framework for **Enhancer–Promoter Interaction (EPI)** prediction across the 6-cell-line TargetFinder benchmark (**GM12878, HeLa-S3, HUVEC, IMR90, K562, NHEK**). It integrates **Nucleotide Transformer 6-mer DNA embeddings**, **endpoint epigenomic signals**, and **67-D label-free intervening chromatin & locus geometry** into an efficient multi-scale architecture.
 
 ---

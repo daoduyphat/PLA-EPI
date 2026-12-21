@@ -1,6 +1,5 @@
 """
 PLA-EPI: Path- and Locus-Aware Enhancer-Promoter Interaction Network
-====================================================================
 Unified architecture combining:
 1. Multi-Scale DNA & Epigenomic Backbone (LegNeXt-DEC5.2):
    - Vocabulary-Fused D-LoRA Foundation Adapters (Rank 8, Alpha 16) on frozen Nucleotide Transformer embeddings.
@@ -31,9 +30,6 @@ from . import epintlm as _epintlm
 from .epintlm import BCELossSafe, ImprovedAttention
 
 
-# ---------------------------------------------------------------------------
-# Pretrained Foundation Embedding Loader
-# ---------------------------------------------------------------------------
 def load_base_embedding() -> torch.Tensor:
     p = _epintlm.require_embedding_file()
     emb = torch.tensor(np.load(p), dtype=torch.float32)
@@ -58,9 +54,6 @@ def _register_contiguous_conv2d_grad_hooks(module: nn.Module) -> None:
                 m.weight._has_contig_hook = True
 
 
-# ---------------------------------------------------------------------------
-# Innovation 1: Decomposed Low-Rank Adaptation (D-LoRA) for DNA Embeddings
-# ---------------------------------------------------------------------------
 class DLoRAAdapter(nn.Module):
     """
     Decomposed Low-Rank Adaptation (D-LoRA) for Pretrained Foundation Embeddings:
@@ -110,9 +103,6 @@ class DLoRAAdapter(nn.Module):
         return F.embedding(input_ids, base_weight + delta_w)
 
 
-# ---------------------------------------------------------------------------
-# Biological Reverse-Complement Engine (D-3 Innovation)
-# ---------------------------------------------------------------------------
 class ReverseComplementEngine(nn.Module):
     """
     Biological Reverse-Complement (RC) Engine for 6-mer Nucleotide Transformer sequences.
@@ -149,9 +139,6 @@ class ReverseComplementEngine(nn.Module):
         return self.reverse_complement(seq_tensor)
 
 
-# ---------------------------------------------------------------------------
-# Loss Function — SmoothAsymmetricHardNegRankingLossDEC5_2
-# ---------------------------------------------------------------------------
 def smooth_soft_clip(diff: torch.Tensor, tau0: float = 3.0, tau_max: float = 6.0) -> torch.Tensor:
     """
     C^1-continuous soft clip of the lower tail of pairwise logit differences:
@@ -218,7 +205,7 @@ class SmoothAsymmetricHardNegRankingLossDEC5_2(nn.Module):
         neg_mask = ~pos_mask
         if not (bool(pos_mask.any()) and bool(neg_mask.any())):
             return z.sum() * 0.0
-        diff = z[pos_mask].unsqueeze(1) - z[neg_mask].unsqueeze(0)  # (P, N)
+        diff = z[pos_mask].unsqueeze(1) - z[neg_mask].unsqueeze(0)
         d = smooth_soft_clip(diff, self.tau0, self.tau_max)
         t = self.temperature
         return (F.softplus((self.margin - d) / t) * t).mean()
@@ -231,7 +218,6 @@ class SmoothAsymmetricHardNegRankingLossDEC5_2(nn.Module):
         if not is_logits:
             z = torch.logit(torch.clamp(z, min=1e-6, max=1.0 - 1e-6), eps=1e-6)
 
-        # Finite check & clamp for extreme logits (+-50.0)
         if not torch.isfinite(z).all():
             z = torch.nan_to_num(z, nan=0.0, posinf=self.max_logit, neginf=-self.max_logit)
         z = torch.clamp(z, min=-self.max_logit, max=self.max_logit)
@@ -256,9 +242,6 @@ class SmoothAsymmetricHardNegRankingLossDEC5_2(nn.Module):
 SmoothAsymmetricHardNegRankingLoss = SmoothAsymmetricHardNegRankingLossDEC5_2
 
 
-# ---------------------------------------------------------------------------
-# Stochastic Depth & Dual-Pooling SE Components (1D & 2D)
-# ---------------------------------------------------------------------------
 class DropPath(nn.Module):
     """Stochastic Depth (DropPath) regularization per sample for N-D tensors (B, ...)."""
     def __init__(self, drop_prob: float = 0.10):
@@ -334,9 +317,6 @@ class DualPoolingSE2D(nn.Module):
         return x * gate
 
 
-# ---------------------------------------------------------------------------
-# 64-D Multi-Scale Token Mixer: InceptionDWConv1d
-# ---------------------------------------------------------------------------
 class InceptionDWConv1d(nn.Module):
     """
     64-D Multi-Scale Token Mixer (InceptionNeXt-1D).
@@ -372,9 +352,6 @@ class InceptionDWConv1d(nn.Module):
         )
 
 
-# ---------------------------------------------------------------------------
-# Stem: InceptionWideStem1D with Dual-Pooling SE (M-5 Innovation)
-# ---------------------------------------------------------------------------
 class InceptionWideStem1D_M5(nn.Module):
     """
     Multi-Scale Stem for Pretrained DNA Foundation Embeddings (M-5).
@@ -392,9 +369,8 @@ class InceptionWideStem1D_M5(nn.Module):
         self.in_channels = in_channels
         self.embed_dim = embed_dim
         self.stem_kernel_size = stem_kernel_size
-        hidden_dim = embed_dim * expansion  # 256
+        hidden_dim = embed_dim * expansion
 
-        # Stage 1: 1280-D Multi-Scale RepDW Scan (k=31, k=15, k=7)
         self.dw_stem_k31, self.bn_stem_k31 = self._make_dw_bn(in_channels, 31)
         self.dw_stem_k15, self.bn_stem_k15 = self._make_dw_bn(in_channels, 15)
         self.dw_stem_k7, self.bn_stem_k7 = self._make_dw_bn(in_channels, 7)
@@ -404,12 +380,10 @@ class InceptionWideStem1D_M5(nn.Module):
         self.act_stem = nn.SiLU(inplace=True)
         self.dw_stem_reparam: Optional[nn.Conv1d] = None
 
-        # Stage 2: Pointwise Channel Compression (1280 -> 64)
         self.pw_proj = nn.Conv1d(in_channels, embed_dim, kernel_size=1, bias=False)
         self.bn_proj = nn.BatchNorm1d(embed_dim)
         self.act_proj = nn.SiLU(inplace=True)
 
-        # Stage 3: 64-D InceptionNeXt-1D Block with DualPoolingSE1D
         self.inception_dw = InceptionDWConv1d(embed_dim, kernels=(7, 15, 31))
         self.bn_inc = nn.BatchNorm1d(embed_dim)
 
@@ -426,7 +400,6 @@ class InceptionWideStem1D_M5(nn.Module):
         self.layer_scale = nn.Parameter(torch.ones(1, embed_dim, 1) * 0.5)
         self.drop_path = DropPath1D(drop_prob=drop_path)
 
-        # Stage 4: Pooling and Normalization
         self.maxpool = nn.MaxPool1d(kernel_size=20, stride=20)
         self.bn_out = nn.BatchNorm1d(embed_dim)
         self.dropout = nn.Dropout(p=dropout)
@@ -510,9 +483,6 @@ class InceptionWideStem1D_M5(nn.Module):
         return self.dropout(self.bn_out(pooled))
 
 
-# ---------------------------------------------------------------------------
-# DEC-5 (A): BalancedEpigenomicEncoder (Single Unified Class)
-# ---------------------------------------------------------------------------
 class BalancedEpigenomicEncoder(nn.Module):
     """
     DEC-5 Balanced Epigenomic Encoder:
@@ -528,30 +498,24 @@ class BalancedEpigenomicEncoder(nn.Module):
         self.embed_dim = embed_dim
         self.num_heads = num_heads
 
-        # 1. LayerNorm on 5 marks
         self.norm_marks_en = nn.LayerNorm(5)
         self.norm_marks_pr = nn.LayerNorm(5)
 
-        # 2. Cross-Mark Correlation Projection (MLP) on 5 marks
         self.cross_mark_en = self._make_cross_mark_mlp()
         self.cross_mark_pr = self._make_cross_mark_mlp()
 
-        # 3. 2D Depthwise Convolution across adjacent nucleosomes (bins x marks)
         self.dw_conv_en = nn.Conv2d(1, 1, kernel_size=3, padding=1, groups=1, bias=True)
         self.bn_conv_en = nn.BatchNorm2d(1)
         self.dw_conv_pr = nn.Conv2d(1, 1, kernel_size=3, padding=1, groups=1, bias=True)
         self.bn_conv_pr = nn.BatchNorm2d(1)
         self.act_conv = nn.SiLU(inplace=True)
 
-        # 4. Linear projection from 5 marks to embed_dim=64
         self.proj_en = nn.Linear(5, embed_dim)
         self.proj_pr = nn.Linear(5, embed_dim)
 
-        # 5. Spatial Multi-Head Attention across chromatin bins
         self.self_attn_en = ImprovedAttention(embed_dim, num_heads=num_heads, dropout=dropout)
         self.self_attn_pr = ImprovedAttention(embed_dim, num_heads=num_heads, dropout=dropout)
 
-        # 6. Global context readout pooling
         self.pool_to_token = nn.Sequential(
             nn.Linear(embed_dim * 2, embed_dim),
             nn.LayerNorm(embed_dim),
@@ -566,7 +530,6 @@ class BalancedEpigenomicEncoder(nn.Module):
         self.conv2d_en = self.dw_conv_en
         self.conv2d_pr = self.dw_conv_pr
 
-        # 7. Separate pool LayerNorms before token projection
         self.norm_pool_en = nn.LayerNorm(embed_dim)
         self.norm_pool_pr = nn.LayerNorm(embed_dim)
 
@@ -615,14 +578,11 @@ class BalancedEpigenomicEncoder(nn.Module):
             pro_raw, self.norm_marks_pr, self.cross_mark_pr,
             self.dw_conv_pr, self.bn_conv_pr, self.proj_pr, self.self_attn_pr, self.norm_pool_pr,
         )
-        gene_token = self.pool_to_token(torch.cat([e_pool, p_pool], dim=-1)).unsqueeze(0)  # (1, B, 64)
+        gene_token = self.pool_to_token(torch.cat([e_pool, p_pool], dim=-1)).unsqueeze(0)
 
         return gene_token, e_ref, p_ref, (w_en, w_pr)
 
 
-# ---------------------------------------------------------------------------
-# Bilinear Attention Core Engine (BAN from LegNeXt-D23)
-# ---------------------------------------------------------------------------
 class BilinearAttentionCore(nn.Module):
     """
     Low-Rank Bilinear Attention Network (BAN) Core Engine.
@@ -672,9 +632,6 @@ class BilinearAttentionCore(nn.Module):
         return f_ban, w_ban
 
 
-# ---------------------------------------------------------------------------
-# Generalized Mean Pooling (GeM) 2D
-# ---------------------------------------------------------------------------
 class GeMPool2d(nn.Module):
     """
     Generalized Mean Pooling (GeM) 2D:
@@ -692,9 +649,6 @@ class GeMPool2d(nn.Module):
         return pooled.clamp(min=self.eps).pow(1.0 / p).to(x.dtype)
 
 
-# ---------------------------------------------------------------------------
-# InceptionNeXt 2D Multi-Scale Contact Interaction Block (Fix 1D: momentum=0.05)
-# ---------------------------------------------------------------------------
 class InceptionNeXt2DBlock(nn.Module):
     """
     Multi-Scale 2D InceptionNeXt Interaction Block (DEC-4):
@@ -706,14 +660,14 @@ class InceptionNeXt2DBlock(nn.Module):
         super().__init__()
         if in_channels % 3 != 0:
             raise ValueError(f"in_channels ({in_channels}) must be divisible by 3.")
-        c_bank = in_channels // 3  # 16
+        c_bank = in_channels // 3
 
         self.branch3 = nn.Conv2d(c_bank, c_bank, kernel_size=3, padding=1, bias=False)
         self.branch5 = nn.Conv2d(c_bank, c_bank, kernel_size=5, padding=2, bias=False)
         self.branch7 = nn.Conv2d(c_bank, c_bank, kernel_size=7, padding=3, bias=False)
         self.bn_branches = nn.BatchNorm2d(in_channels, momentum=0.05, track_running_stats=True)
 
-        hidden_dim = in_channels * expansion  # 96
+        hidden_dim = in_channels * expansion
         self.pw_expand = nn.Sequential(
             nn.Conv2d(in_channels, hidden_dim, kernel_size=1, bias=False),
             nn.BatchNorm2d(hidden_dim, momentum=0.05, track_running_stats=True),
@@ -747,9 +701,6 @@ class InceptionNeXt2DBlock(nn.Module):
         return F.silu(x + self.drop_path(self.layer_scale * h_res))
 
 
-# ---------------------------------------------------------------------------
-# Top-K Contact Peak Geometry (Log-RBF + Energy Gate) & BoundedEnergyGatedFusion
-# ---------------------------------------------------------------------------
 class TopKContactGeometryEncoder2D(nn.Module):
     """
     2D Spatial Contact Peak Geometry Encoder (DEC-4 — Fix 1B):
@@ -795,23 +746,20 @@ class TopKContactGeometryEncoder2D(nn.Module):
         k = min(self.max_peaks, H * W)
 
         # FP32 channel-wise L2 energy for AMP FP16 overflow safety
-        energy_flat = contact_map.float().pow(2).sum(dim=1).view(B, -1)  # (B, H*W)
-        topk_vals, topk_idx = torch.topk(energy_flat, k=k, dim=-1)       # (B, K)
+        energy_flat = contact_map.float().pow(2).sum(dim=1).view(B, -1)
+        topk_vals, topk_idx = torch.topk(energy_flat, k=k, dim=-1)
 
-        mean_peak_energy = topk_vals.mean(dim=-1, keepdim=True) / float(C)  # [B, 1]
+        mean_peak_energy = topk_vals.mean(dim=-1, keepdim=True) / float(C)
         energy_conf = torch.sigmoid(
             self.energy_gate_scale * torch.log1p(mean_peak_energy) + self.energy_gate_bias
-        )  # [B, 1]
+        )
 
-        # Differentiable softmax confidence weights over the K peaks
-        peak_weights = F.softmax(topk_vals / math.sqrt(float(C)), dim=-1)  # (B, K) in FP32
+        peak_weights = F.softmax(topk_vals / math.sqrt(float(C)), dim=-1)
 
-        # Gather channel features at the K peaks
         feat_flat = contact_map.view(B, C, -1)
         idx_exp = topk_idx.unsqueeze(1).expand(-1, C, -1)
-        peak_features = feat_flat.gather(2, idx_exp).transpose(1, 2)     # (B, K, C)
+        peak_features = feat_flat.gather(2, idx_exp).transpose(1, 2)
 
-        # Decode normalized [-1, 1]^2 2D coordinates on the 149 x 99 grid
         e_idx = topk_idx // W
         p_idx = topk_idx % W
         positions = torch.stack(
@@ -820,25 +768,24 @@ class TopKContactGeometryEncoder2D(nn.Module):
                 2.0 * p_idx.float() / max(W - 1, 1) - 1.0,
             ],
             dim=-1,
-        )  # (B, K, 2)
+        )
 
-        # Pairwise Euclidean distances & non-collapsing Log-RBF projection
-        diff = positions.unsqueeze(2) - positions.unsqueeze(1)           # (B, K, K, 2)
-        distances = torch.sqrt((diff ** 2).sum(dim=-1) + 1e-8)           # (B, K, K)
-        d = distances.unsqueeze(-1)                                      # (B, K, K, 1)
+        diff = positions.unsqueeze(2) - positions.unsqueeze(1)
+        distances = torch.sqrt((diff ** 2).sum(dim=-1) + 1e-8)
+        d = distances.unsqueeze(-1)
         centers = self.rbf_centers.view(1, 1, 1, self.num_rbf)
         widths = self.rbf_widths.view(1, 1, 1, self.num_rbf)
-        rbf = torch.exp(-((d - centers) ** 2) / (2.0 * (widths ** 2)))   # (B, K, K, num_rbf)
+        rbf = torch.exp(-((d - centers) ** 2) / (2.0 * (widths ** 2)))
 
-        pair_weights = (peak_weights.unsqueeze(2) * peak_weights.unsqueeze(1)).unsqueeze(-1)  # (B, K, K, 1)
+        pair_weights = (peak_weights.unsqueeze(2) * peak_weights.unsqueeze(1)).unsqueeze(-1)
         # Activity factor vanishes to exact 0.0 when mean_peak_energy == 0.0 (all-zero input map)
-        activity_gate = mean_peak_energy / (mean_peak_energy + 1e-8)     # [B, 1]
-        rbf_feat = (rbf * pair_weights).sum(dim=(1, 2)) * activity_gate  # (B, num_rbf)
+        activity_gate = mean_peak_energy / (mean_peak_energy + 1e-8)
+        rbf_feat = (rbf * pair_weights).sum(dim=(1, 2)) * activity_gate
 
-        pw = peak_weights.type_as(peak_features).unsqueeze(-1)           # (B, K, 1)
-        atom_feat = (peak_features * pw).sum(dim=1)                      # (B, C)
+        pw = peak_weights.type_as(peak_features).unsqueeze(-1)
+        atom_feat = (peak_features * pw).sum(dim=1)
 
-        geom_feat = torch.cat([atom_feat, rbf_feat.type_as(atom_feat)], dim=-1)  # (B, C + num_rbf)
+        geom_feat = torch.cat([atom_feat, rbf_feat.type_as(atom_feat)], dim=-1)
         return self.out_proj(geom_feat) * energy_conf.type_as(atom_feat)
 
 
@@ -890,13 +837,9 @@ class BoundedEnergyGatedFusion(nn.Module):
         return z_contact
 
 
-# ---------------------------------------------------------------------------
-# Proposal Rank 2: EpiCrossGate (Lightweight Epigenetic Cross-Attention)
-# ---------------------------------------------------------------------------
 class EpiCrossGate(nn.Module):
     """
     Epi-CrossGate: Lightweight Epigenetic Cross-Attention Gating (Proposal Rank 2)
-    =============================================================================
     Directly connects the 48-channel 2D contact representation (z_contact) with the
     11 high-resolution spatial epigenetic bins (epi_bins in R^{B, 11, 64}) from BalancedEpigenomicEncoder.
 
@@ -928,20 +871,17 @@ class EpiCrossGate(nn.Module):
         self.out_norm = nn.LayerNorm(contact_dim)
 
     def forward(self, z_contact: torch.Tensor, epi_bins: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        q = self.norm_contact(z_contact).unsqueeze(1)  # (B, 1, 48)
-        kv = self.proj_epi(self.norm_epi(epi_bins))    # (B, 11, 48)
+        q = self.norm_contact(z_contact).unsqueeze(1)
+        kv = self.proj_epi(self.norm_epi(epi_bins))
 
-        attn_out, w_attn = self.mha(query=q, key=kv, value=kv)  # attn_out: (B, 1, 48), w_attn: (B, 1, 11)
-        attn_out = attn_out.squeeze(1)  # (B, 48)
+        attn_out, w_attn = self.mha(query=q, key=kv, value=kv)
+        attn_out = attn_out.squeeze(1)
 
-        gate = self.gate_proj(attn_out)  # (B, 48)
-        z_epi_cross = self.out_norm(z_contact * gate + 0.2 * attn_out)  # (B, 48)
+        gate = self.gate_proj(attn_out)
+        z_epi_cross = self.out_norm(z_contact * gate + 0.2 * attn_out)
         return z_epi_cross, w_attn
 
 
-# ---------------------------------------------------------------------------
-# Residual SwiGLU MLP Block
-# ---------------------------------------------------------------------------
 class SwiGLUBlock(nn.Module):
     """
     Residual SwiGLU MLP Block:
@@ -978,13 +918,9 @@ class SwiGLUBlock(nn.Module):
         return self.res_proj(h if self.res_from_norm else x) + out
 
 
-# ---------------------------------------------------------------------------
-# Hybrid BAN-Guided 2D ContactNeXt Readout Head (DEC-5.2)
-# ---------------------------------------------------------------------------
 class HybridBANContactNeXtReadoutHead(nn.Module):
     """
     Hybrid BAN-Guided 2D ContactNeXt Readout Head (DEC-5.2):
-    =======================================================
     Combines:
       1. Stream 1 (Global [CLS] Cross-Attention):
          Attends over all 249 tokens -> `z_cls` (B, 64) and `logit_global` (B, 1).
@@ -1013,7 +949,6 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
         self.num_heads = num_heads
         contact_dynamic_channels = 48
 
-        # 1. Stream 1: Global [CLS] Cross-Attention Stream
         self.cls_global = nn.Parameter(torch.randn(1, 1, embed_dim) * 0.02)
         self.cross_attn_global = nn.MultiheadAttention(embed_dim, num_heads=num_heads, batch_first=False)
         self.norm_global = nn.LayerNorm(embed_dim)
@@ -1024,7 +959,6 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
             nn.Linear(32, 1),
         )
 
-        # 2. Stream 2: Low-Rank Bilinear Attention Network (BAN) Core & Epigenetic Gate
         self.ban = BilinearAttentionCore(
             embed_dim=embed_dim, num_heads=num_heads, rank=ban_rank, dropout=0.1
         )
@@ -1033,7 +967,6 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
             nn.Sigmoid(),
         )
 
-        # 3. Stream 3: BAN-Guided 2D ContactNeXt + Top-K Contact Geometry Stream
         self.proj_e = nn.Sequential(
             nn.Linear(embed_dim, 16),
             nn.LayerNorm(16),
@@ -1061,7 +994,6 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
         )
         self.contact_fusion = BoundedEnergyGatedFusion(contact_dynamic_channels, max_mod=0.15)
 
-        # 4. DEC-5.2 Upgrade: EpiCrossGate replaces scalar gate_epi
         self.epi_cross_gate = EpiCrossGate(
             contact_dim=contact_dynamic_channels,
             epi_dim=embed_dim,
@@ -1069,12 +1001,10 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
             dropout=0.1,
         )
 
-        # 5. Unified 2-Layer Residual SwiGLU Classifier:
         self.swiglu1 = SwiGLUBlock(in_features=352, hidden_features=224, out_features=128, dropout=0.2, res_from_norm=True)
         self.swiglu2 = SwiGLUBlock(in_features=128, hidden_features=128, out_features=64, dropout=0.2)
         self.norm_final = nn.LayerNorm(64)
 
-        # 6. Multi-Sample Dropout Readout
         self.ms_dropouts = nn.ModuleList([nn.Dropout(p) for p in (0.1, 0.2, 0.3, 0.4)])
         self.out_contact = nn.Linear(64, 1)
 
@@ -1092,61 +1022,53 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         B = stacked_norm.size(1)
 
-        # --- Stream 1: Global [CLS] Cross-Attention Stream ---
         q_cls = self.cls_global.expand(-1, B, -1)
         attn_cls, w_readout = self.cross_attn_global(query=q_cls, key=stacked_norm, value=stacked_norm)
-        z_cls = self.norm_global(q_cls + attn_cls).squeeze(0)  # (B, 64)
-        logit_global = self.head_global(z_cls)  # (B, 1)
+        z_cls = self.norm_global(q_cls + attn_cls).squeeze(0)
+        logit_global = self.head_global(z_cls)
 
-        # Batch-first sequence representations
-        u = e_rep.transpose(0, 1).contiguous()  # (B, 149, 64)
-        v = p_rep.transpose(0, 1).contiguous()  # (B, 99, 64)
-        g = gene_token.squeeze(0)               # (B, 64)
+        u = e_rep.transpose(0, 1).contiguous()
+        v = p_rep.transpose(0, 1).contiguous()
+        g = gene_token.squeeze(0)
 
-        # --- Stream 2: Global Bilinear Attention Glimpse (BAN) ---
-        f_ban, w_ban = self.ban(u, v)           # f_ban: (B, 64), w_ban: (B, 4, 149, 99)
-        f_ban_gated = f_ban * self.gate_ban(g)  # (B, 64)
+        f_ban, w_ban = self.ban(u, v)
+        f_ban_gated = f_ban * self.gate_ban(g)
 
-        # --- Stream 3: BAN-Guided Multi-Scale 2D ContactNeXt + Top-K Geometry ---
-        e_16 = self.proj_e(u)  # (B, 149, 16)
-        p_16 = self.proj_p(v)  # (B, 99, 16)
+        e_16 = self.proj_e(u)
+        p_16 = self.proj_p(v)
 
-        # Memory-efficient channel-first construction (B, 48, 149, 99)
-        e_ch = e_16.transpose(1, 2).unsqueeze(-1)  # (B, 16, 149, 1)
-        p_ch = p_16.transpose(1, 2).unsqueeze(-2)  # (B, 16, 1, 99)
+        e_ch = e_16.transpose(1, 2).unsqueeze(-1)
+        p_ch = p_16.transpose(1, 2).unsqueeze(-2)
 
         m_2d = torch.cat([
             e_ch * p_ch,
             torch.abs(e_ch - p_ch),
             0.5 * (e_ch + p_ch),
-        ], dim=1)  # (B, 48, 149, 99)
+        ], dim=1)
 
         # Inject scale-normalized 4-head BAN attention prior into the 2D contact tensor
         w_ban_norm = (w_ban * float(u.size(1) * v.size(1))).contiguous()
         m_2d = (m_2d + self.ban_2d_scale * self.ban_2d_proj(w_ban_norm)).contiguous()
 
-        # Multi-Scale InceptionNeXt 2D Scan + GeM + Top-K Contact Geometry + BoundedEnergyGatedFusion
-        m_refined = self.inception_2d(m_2d)                  # (B, 48, 149, 99)
-        z_gem = self.gem_pool(m_refined)                     # (B, 48)
-        z_geom = self.contact_geometry(m_refined)            # (B, 48)
-        z_contact, energy_factor = self.contact_fusion(z_gem, z_geom, return_factor=True)  # (B, 48) bounded
+        m_refined = self.inception_2d(m_2d)
+        z_gem = self.gem_pool(m_refined)
+        z_geom = self.contact_geometry(m_refined)
+        z_contact, energy_factor = self.contact_fusion(z_gem, z_geom, return_factor=True)
 
-        # --- Stream 4: DEC-5.2 Epi-CrossGate ---
         if epi_bins is None:
             if enh_bins is not None and pro_bins is not None:
                 e_b = enh_bins.transpose(0, 1) if enh_bins.dim() == 3 and enh_bins.size(0) == 6 else enh_bins
                 p_b = pro_bins.transpose(0, 1) if pro_bins.dim() == 3 and pro_bins.size(0) == 5 else pro_bins
-                epi_bins = torch.cat([e_b, p_b], dim=1)  # (B, 11, 64)
+                epi_bins = torch.cat([e_b, p_b], dim=1)
             else:
                 epi_bins = gene_token.transpose(0, 1).repeat(1, 11, 1)
 
-        z_epi_cross, w_epi_cross = self.epi_cross_gate(z_contact, epi_bins)  # (B, 48)
+        z_epi_cross, w_epi_cross = self.epi_cross_gate(z_contact, epi_bins)
 
-        # --- Unified Fusion & 2-Layer Residual SwiGLU Classifier ---
-        fused = torch.cat([z_contact, z_epi_cross, f_ban, f_ban_gated, g, z_cls], dim=-1)  # (B, 352)
-        h1 = self.swiglu1(fused)                                                        # (B, 128)
-        h2 = self.swiglu2(h1)                                                           # (B, 64)
-        h_norm = self.norm_final(h2)                                                    # (B, 64)
+        fused = torch.cat([z_contact, z_epi_cross, f_ban, f_ban_gated, g, z_cls], dim=-1)
+        h1 = self.swiglu1(fused)
+        h2 = self.swiglu2(h1)
+        h_norm = self.norm_final(h2)
 
         logit_contact = torch.stack(
             [self.out_contact(drop(h_norm)) for drop in self.ms_dropouts], dim=0
@@ -1169,13 +1091,9 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
         }
 
 
-# ---------------------------------------------------------------------------
-# Unified Architecture: LegNeXt-DEC5.2
-# ---------------------------------------------------------------------------
 class LegNeXt_DEC5_2(nn.Module):
     """
     Model DEC-5.2: LegNeXt-DEC5.2 (Epi-CrossGate Readout + SmoothAsymmetricHardNegRankingLossDEC5_2)
-    ================================================================================================
     Standalone implementation with zero external model dependencies.
     """
     def __init__(
@@ -1204,10 +1122,8 @@ class LegNeXt_DEC5_2(nn.Module):
         self.rc_inference = bool(rc_inference)
         self.use_dlora = bool(use_dlora)
 
-        # 1. Biological Reverse-Complement Engine (D-3 Innovation)
         self.rc_engine = ReverseComplementEngine()
 
-        # 2. Foundation DNA Embeddings (Frozen initially) + Trainable D-LoRA Adapters
         embedding_matrix = load_base_embedding()
         self.embedding_en = nn.Embedding(4097, 1280)
         self.embedding_pr = nn.Embedding(4097, 1280)
@@ -1233,7 +1149,6 @@ class LegNeXt_DEC5_2(nn.Module):
             self.lora_en = None
             self.lora_pr = None
 
-        # 3. Multi-Scale InceptionNeXt-1D Stems with Dual-Pooling SE (M-5 Golden Base)
         stem_kwargs = dict(
             in_channels=1280,
             embed_dim=embed_dim,
@@ -1245,16 +1160,13 @@ class LegNeXt_DEC5_2(nn.Module):
         self.enhancer_stem = InceptionWideStem1D_M5(**stem_kwargs)
         self.promoter_stem = InceptionWideStem1D_M5(**stem_kwargs)
 
-        # 4. DEC-5 Balanced Epigenomic Encoder (Pre-Norm residual attention + separate pool LNs)
         self.epi_encoder = BalancedEpigenomicEncoder(
             embed_dim=embed_dim, num_heads=num_heads, dropout=attn_dropout
         )
 
-        # 5. Bidirectional GRU Context
         self.gru1 = nn.GRU(input_size=embed_dim, hidden_size=embed_dim // 2, bidirectional=True, num_layers=2)
         self.gru2 = nn.GRU(input_size=embed_dim, hidden_size=embed_dim // 2, bidirectional=True, num_layers=2)
 
-        # 6. Dual Self & Cross Attention + Post-Attention LN Fix
         self.self_attn_en = ImprovedAttention(embed_dim=embed_dim, num_heads=num_heads, dropout=attn_dropout)
         self.self_attn_pr = ImprovedAttention(embed_dim=embed_dim, num_heads=num_heads, dropout=attn_dropout)
         self.cross_attn_en = ImprovedAttention(embed_dim=embed_dim, num_heads=num_heads, dropout=attn_dropout)
@@ -1263,7 +1175,6 @@ class LegNeXt_DEC5_2(nn.Module):
         self.norm_p_rep = nn.LayerNorm(embed_dim)
         self.norm_stacked = nn.LayerNorm(embed_dim)
 
-        # 7. Hybrid BAN-Guided 2D ContactNeXt Readout Head & Loss
         self.readout_head = HybridBANContactNeXtReadoutHead(
             embed_dim=embed_dim,
             num_heads=readout_heads,
@@ -1301,38 +1212,32 @@ class LegNeXt_DEC5_2(nn.Module):
         """
         Executes a single forward pass combining Vocabulary-Fused D-LoRA + D-23 Backbone + Hybrid BAN-ContactNeXt DEC-5.2 Decoder.
         """
-        # 1. Foundation Embedding lookup + Vocabulary-Space Fused D-LoRA Adaptation
         if self.use_dlora and self.lora_en is not None and self.lora_pr is not None:
             emb_en = self.lora_en.forward_fused(enhancer_ids, self.embedding_en.weight)
             emb_pr = self.lora_pr.forward_fused(promoter_ids, self.embedding_pr.weight)
         else:
             emb_en = self.embedding_en(enhancer_ids)
             emb_pr = self.embedding_pr(promoter_ids)
-        e_emb = emb_en.permute(0, 2, 1)  # (B, 1280, L_e)
-        p_emb = emb_pr.permute(0, 2, 1)  # (B, 1280, L_p)
+        e_emb = emb_en.permute(0, 2, 1)
+        p_emb = emb_pr.permute(0, 2, 1)
 
-        # 2. Epigenetic encoding (Log1p + 2D Matrix Layout + DWConv Spreading + Spatial MHA)
-        gene_token, enh_bins, pro_bins, epi_weights = self.epi_encoder(gene_data)  # (1, B, 64)
+        gene_token, enh_bins, pro_bins, epi_weights = self.epi_encoder(gene_data)
 
-        # 3. Multi-Scale Stem with Dual-Pooling SE
-        e_stem = self.enhancer_stem(e_emb).permute(2, 0, 1)  # (149, B, 64)
-        p_stem = self.promoter_stem(p_emb).permute(2, 0, 1)  # (99, B, 64)
+        e_stem = self.enhancer_stem(e_emb).permute(2, 0, 1)
+        p_stem = self.promoter_stem(p_emb).permute(2, 0, 1)
 
-        # 4. BiGRU context
-        e_gru, _ = self.gru1(e_stem)  # (149, B, 64)
-        p_gru, _ = self.gru2(p_stem)  # (99, B, 64)
+        e_gru, _ = self.gru1(e_stem)
+        p_gru, _ = self.gru2(p_stem)
 
-        # 5. Self & Cross Attention + Post-Attention LN Fix
         e_self, w_e_self = self.self_attn_en(e_gru, e_gru, e_gru, need_weights=False)
         p_self, w_p_self = self.self_attn_pr(p_gru, p_gru, p_gru, need_weights=False)
         e_cross, w_e_cross = self.cross_attn_en(e_gru, p_gru, p_gru, need_weights=False)
         p_cross, w_p_cross = self.cross_attn_pr(p_gru, e_gru, e_gru, need_weights=False)
 
-        e_rep = self.norm_e_rep(e_gru + e_self + e_cross)  # (149, B, 64)
-        p_rep = self.norm_p_rep(p_gru + p_self + p_cross)  # (99, B, 64)
+        e_rep = self.norm_e_rep(e_gru + e_self + e_cross)
+        p_rep = self.norm_p_rep(p_gru + p_self + p_cross)
 
-        # 6. Readout via Hybrid BAN-ContactNeXt + Top-K Contact Geometry + EpiCrossGate
-        stacked = torch.cat([e_rep, p_rep, gene_token], dim=0)  # (249, B, 64)
+        stacked = torch.cat([e_rep, p_rep, gene_token], dim=0)
         stacked_norm = self.norm_stacked(stacked)
 
         probs, readout_dict = self.readout_head(stacked_norm, e_rep, p_rep, gene_token, enh_bins=enh_bins, pro_bins=pro_bins)
@@ -1418,9 +1323,6 @@ class LegNeXt_DEC5_2(nn.Module):
                 return self.forward_single(enhancer_ids, promoter_ids, gene_data)
 
 
-# ---------------------------------------------------------------------------
-# PLA-EPI Locus-Geometry Components & Unified PLAEPI Model
-# ---------------------------------------------------------------------------
 class LocusGeometryEncoder(nn.Module):
     """
     Encodes genomic distance (16-dim Gaussian RBF over log1p(abs_dist))

@@ -83,9 +83,7 @@ except ImportError:
     from .model.ema import ModelEMA
 
 
-# ---------------------------------------------------------------------------
 # SyncBatchNorm Reversion Helpers (for Rank-0-only SWA BN Recalibration)
-# ---------------------------------------------------------------------------
 
 def _infer_standard_bn_cls(
     parent: Optional[nn.Module],
@@ -216,9 +214,7 @@ def _revert_sync_batchnorm(
     return module
 
 
-# ---------------------------------------------------------------------------
 # Checkpoint Selection & AMP Helpers
-# ---------------------------------------------------------------------------
 
 
 def select_best_checkpoint(
@@ -319,9 +315,7 @@ def _compute_loss(
     return loss_fn(probs_fp32, targets_fp32)
 
 
-# ---------------------------------------------------------------------------
 # CLI & Reproducibility
-# ---------------------------------------------------------------------------
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Train and Evaluate EPINTLM & LegNeXt-DEC5.2")
@@ -365,9 +359,7 @@ def set_seed(seed: int = 2026):
         torch.backends.cudnn.benchmark = False
 
 
-# ---------------------------------------------------------------------------
 # Metrics & Evaluation
-# ---------------------------------------------------------------------------
 
 def compute_all_metrics(targets: List[int], probs: List[float], threshold: float = 0.5) -> Dict[str, float]:
     y_true = np.array(targets, dtype=np.int32)
@@ -459,9 +451,7 @@ def evaluate(
     return metrics
 
 
-# ---------------------------------------------------------------------------
 # Data Loading, Tokenization & Group-Balanced Sampling
-# ---------------------------------------------------------------------------
 
 def fast_tokenize_fasta(fasta_file: str) -> torch.Tensor:
     kmer2id = {"".join(c): i for i, c in enumerate(itertools.product("ACGT", repeat=6))}
@@ -961,9 +951,7 @@ def get_test_loader(cell_line: str, batch_size: int = 64, epigenetic_dir: str = 
     return DataLoader(test_ds, batch_size=batch_size, shuffle=False, pin_memory=use_pin_memory, num_workers=2)
 
 
-# ---------------------------------------------------------------------------
 # Training Orchestration Helpers
-# ---------------------------------------------------------------------------
 
 def _init_distributed(device_arg: str) -> Tuple[bool, int, int, int, torch.device]:
     is_distributed = int(os.environ.get("WORLD_SIZE", "1")) > 1

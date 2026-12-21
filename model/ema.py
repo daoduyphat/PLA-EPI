@@ -1,6 +1,5 @@
 """
 EPINTLM Model DEC-6: Online Exponential Moving Average (ModelEMA)
-================================================================
 Implements an online EMA tracking model with:
 1. Decay warmup schedule: d_t = min(decay, (1 + t) / (10 + t))
 2. AMP GradScaler step-skip detection (preserves EMA state when FP16 overflow occurs)
@@ -67,7 +66,6 @@ class ModelEMA:
 
         raw_m = model.module if hasattr(model, "module") else model
 
-        # Update model parameters and buffers uniformly
         for ema_t, m_t in zip(
             itertools.chain(self.ema_model.parameters(), self.ema_model.buffers()),
             itertools.chain(raw_m.parameters(), raw_m.buffers()),

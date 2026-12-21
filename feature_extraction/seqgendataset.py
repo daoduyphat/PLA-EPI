@@ -57,19 +57,15 @@ def load_labels(file_path):
     return labels_array
 
 if __name__ == '__main__':
-    # Tạo tokenizer
     tokenizer = create_tokenizer()
 
-    # Load dữ liệu enhancer và promoter từ fasta
     print("Loading enhancer and promoter...")
     enhancer_ids = load_fasta('./data/sequence_data/HeLa-S3/HeLa-S3_enhancer.fasta', tokenizer)
     promoter_ids = load_fasta('./data/sequence_data/HeLa-S3/HeLa-S3_promoter.fasta', tokenizer)
 
-    # Load labels
     print("Loading labels...")
     labels = load_labels('./data/sequence_data/HeLa-S3/HeLa-S3_label.txt')
 
-    # Load gene_data từ GenomicFeatures
     from feature_extraction.genomic_features import GenomicFeatures
     gene_data = GenomicFeatures(
         enh_datasets="./data/bed_files/HeLa-S3/HeLa-S3_enhancer.bed",

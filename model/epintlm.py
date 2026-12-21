@@ -1,4 +1,3 @@
-
 import os
 
 import numpy as np
@@ -91,7 +90,6 @@ class EPINTLM(nn.Module):
     def __init__(self):
         super().__init__()
 
-        # Embedding
         embedding_matrix = _load_embedding_matrix()
         self.embedding_en = nn.Embedding(4097, 1280)
         self.embedding_pr = nn.Embedding(4097, 1280)
@@ -127,32 +125,25 @@ class EPINTLM(nn.Module):
         )
         self.criterion = BCELossSafe()
 
-        
-
     def init_weights(self):
         for m in self.modules():
             if isinstance(m, nn.Conv2d) or isinstance(m, nn.Linear):
                 nn.init.xavier_uniform_(m.weight)
                 if m.bias is not None:
                     nn.init.zeros_(m.bias)
-        
-        
-    def forward(self, enhancer_ids, promoter_ids, gene_data):
 
+    def forward(self, enhancer_ids, promoter_ids, gene_data):
         enhancer_embedding = self.embedding_en(enhancer_ids)
         promoter_embedding = self.embedding_pr(promoter_ids)
 
         gene_data = self.linear_layer(gene_data)
         gene_data = torch.unsqueeze(gene_data, dim=0)
- 
 
         enhancers_output = self.enhancer_sequential(enhancer_embedding.permute(0, 2, 1))
         promoters_output = self.promoter_sequential(promoter_embedding.permute(0, 2, 1))
 
-        
         enh_out, _ = self.gru1(enhancers_output.permute(2, 0, 1))
         prom_out, _ = self.gru2(promoters_output.permute(2, 0, 1))
-        
 
         enhancers_output, self_enh_weights = self.self_attn_en(enh_out, enh_out, enh_out)
         promoters_output, self_prom_weights = self.self_attn_pr(prom_out, prom_out, prom_out)
@@ -160,7 +151,7 @@ class EPINTLM(nn.Module):
         enh_cr_output, enh_cross_attn_weights = self.self_attn_cr_en(enh_out, prom_out, prom_out)
         prom_cr_output, prom_cross_attn_weights = self.self_attn_cr_pr(prom_out, enh_out, enh_out)
 
-        enh_out = enh_out + enhancers_output + enh_cr_output 
+        enh_out = enh_out + enhancers_output + enh_cr_output
         prom_out = prom_out + promoters_output + prom_cr_output
 
         gene_data, gen_attn_weights = self.self_attn_gen(gene_data, gene_data, gene_data)
@@ -169,11 +160,9 @@ class EPINTLM(nn.Module):
         stacked_tensor = torch.cat((stacked_tensor, gene_data), dim=0).permute(1, 2, 0)
         output = self.batchnorm1d(stacked_tensor)
         output = self.dropout(output)
-   
-        
-      
+
         result = self.fc(output.flatten(start_dim=1))
-       
+
         attention_dict = {
             'cross_attn_enhancer': enh_cross_attn_weights,
             'cross_attn_promoter': prom_cross_attn_weights,
@@ -181,7 +170,7 @@ class EPINTLM(nn.Module):
             'self_prom_weights': self_prom_weights,
             'gen_attn': gen_attn_weights
         }
-        
+
         return torch.sigmoid(result), attention_dict
 
     def load_state_dict(self, state_dict, strict=True):

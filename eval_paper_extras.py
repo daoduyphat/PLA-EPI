@@ -51,9 +51,7 @@ from train_pla_epi import _forward_pla_epi, _load_locus67, _unpack_withincell_ba
 CELLS: List[str] = ["GM12878", "HeLa-S3", "HUVEC", "IMR90", "K562", "NHEK"]
 
 
-# ---------------------------------------------------------------------------
 # Fast DeLong Test (Sun & Xu, IEEE SPL 2014) for Correlated ROC Curves
-# ---------------------------------------------------------------------------
 def _compute_midrank(x: np.ndarray) -> np.ndarray:
     j = np.argsort(x)
     z = x[j]
