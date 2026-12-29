@@ -6,7 +6,6 @@ __pycache__/
 # IDE & Editor configs
 .vscode/
 .idea/
-.cadence/
 
 # PyTorch checkpoints, embeddings, and large binaries
 *.pt
@@ -30,14 +29,3 @@ data/
 epigenetic_data/
 epigenetic_features/
 outputs/
-EPINTLM_Checkpoints/
-clean_locus_500bp_data/
-paper_extras_summary.json
-
-# Kaggle / Colab / temporary run directories
-api_kaggle/
-kaggle_cli_out/
-kaggle_error_log/
-kaggle_log_dir/
-kaggle_run*/
-scratch/

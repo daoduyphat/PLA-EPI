@@ -10,8 +10,6 @@ def _find_embedding_path() -> str:
         "nucleotide_transformer_6_kmer_embedding.npy",
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "nucleotide_transformer_6_kmer_embedding.npy"),
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "nucleotide_transformer_6_kmer_embedding.npy"),
-        "/content/colab/nucleotide_transformer_6_kmer_embedding.npy",
-        "/content/nucleotide_transformer_6_kmer_embedding.npy",
     ]
     for p in candidates:
         if os.path.isfile(p):

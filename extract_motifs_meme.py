@@ -264,13 +264,13 @@ def write_meme_file(out_path: str, motifs: List[Tuple[str, np.ndarray, int]], pr
 def main() -> None:
     parser = argparse.ArgumentParser(description="Extract PLA-EPI motifs into MEME format for TOMTOM.")
     parser.add_argument("--cells", nargs="+", default=DEFAULT_CELLS)
-    parser.add_argument("--ckpt_root", type=str, default="./outputs/04_Baseline_V1_Outputs")
+    parser.add_argument("--ckpt_root", type=str, default="./outputs/checkpoints")
     parser.add_argument("--dataset_root", type=str, default="./dataset")
     parser.add_argument("--epigen_dir", type=str, default="./dataset/epigenetic_data")
     parser.add_argument(
         "--locus_feat_dir",
         type=str,
-        default="./clean_locus_500bp_data",
+        default="./data/pla_epi_features",
     )
     parser.add_argument("--out_dir", type=str, default="./outputs/motifs")
     parser.add_argument("--batch_size", type=int, default=16)
@@ -286,13 +286,12 @@ def main() -> None:
     summary_top: List[Tuple[str, np.ndarray, int]] = []
 
     for cell in args.cells:
-        ckpt = os.path.join(args.ckpt_root, f"{cell}_WithinCell_CleanLocus500bp_Outputs", "best_model.pt")
-        if not os.path.isfile(ckpt):
-            # Also check nested CleanLocus500bp_Outputs if present
-            alt = os.path.join(
-                args.ckpt_root, f"{cell}_WithinCell_CleanLocus500bp_Outputs", f"{cell}_CleanLocus500bp_Outputs", "best_model.pt"
-            )
-            ckpt = alt if os.path.isfile(alt) else ckpt
+        ckpt_candidates = [
+            os.path.join(args.ckpt_root, f"{cell}_PLA_EPI_Outputs", "best_model.pt"),
+            os.path.join(args.ckpt_root, cell, "best_model.pt"),
+            os.path.join(args.ckpt_root, f"{cell}_WithinCell_CleanLocus500bp_Outputs", "best_model.pt"),
+        ]
+        ckpt = next((p for p in ckpt_candidates if os.path.isfile(p)), ckpt_candidates[0])
         assert os.path.isfile(ckpt), f"Missing checkpoint for {cell}: {ckpt}"
 
         print(f"\n[{cell}] Loading checkpoint & positive test samples...", flush=True)

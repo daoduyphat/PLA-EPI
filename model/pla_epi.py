@@ -1,7 +1,7 @@
 """
 PLA-EPI: Path- and Locus-Aware Enhancer-Promoter Interaction Network
 Unified architecture combining:
-1. Multi-Scale DNA & Epigenomic Backbone (LegNeXt-DEC5.2):
+1. Multi-Scale DNA & Epigenomic Backbone:
    - Vocabulary-Fused D-LoRA Foundation Adapters (Rank 8, Alpha 16) on frozen Nucleotide Transformer embeddings.
    - InceptionWideStem1D_M5 with multi-scale kernels [7, 15, 31], DualPoolingSE1D, and DropPath1D.
    - BalancedEpigenomicEncoder with Pre-Norm residual self-attention and separate pool LayerNorms.
@@ -155,14 +155,14 @@ def smooth_soft_clip(diff: torch.Tensor, tau0: float = 3.0, tau_max: float = 6.0
 
 class SmoothAsymmetricHardNegRankingLossDEC5_2(nn.Module):
     """
-    DEC-5.2 training loss (standalone, inherits directly from nn.Module):
+    Asymmetric hard-negative ranking + BCE training loss (standalone, inherits directly from nn.Module):
       loss_bce   = sum(w * BCEWithLogits(z, y)) / sum(w),
                    w = 1 + lambda_hard_neg * (1 - y) * sigmoid(z).detach() ** gamma_neg (pos_weight = 1.0)
       loss_rank  = mean_{pos i, neg j} temp * softplus((margin - soft_clip(z_i - z_j)) / temp)
       loss_logit = logit_reg * torch.mean(torch.square(z))
       total      = loss_bce + lambda_rank * loss_rank + loss_logit
 
-    Defaults (DEC-5.2):
+    Defaults:
       pos_weight = 1.0, lambda_hard_neg = 0.25, gamma_neg = 1.5,
       margin = 1.0, temperature = 0.5, tau0 = 3.0, tau_max = 6.0, lambda_rank = 0.15,
       logit_reg = 1e-4, label_smoothing = 0.0.
@@ -485,7 +485,7 @@ class InceptionWideStem1D_M5(nn.Module):
 
 class BalancedEpigenomicEncoder(nn.Module):
     """
-    DEC-5 Balanced Epigenomic Encoder:
+    Balanced Epigenomic Encoder:
     - Nonlinear Log1p Normalization & 2D Epigenetic Spatial Layout Preservation.
     - Residual cross-mark mixing: `x = x + cross_mark(LN(x))` (both branches).
     - Pre-Norm residual self-attention for BOTH branches: `x = x + attn(LN(x))`, where LN is the
@@ -651,7 +651,7 @@ class GeMPool2d(nn.Module):
 
 class InceptionNeXt2DBlock(nn.Module):
     """
-    Multi-Scale 2D InceptionNeXt Interaction Block (DEC-4):
+    Multi-Scale 2D InceptionNeXt Interaction Block:
     - Splits 48-channel 2D interaction tensor into 3 banks of 16 channels (3x3, 5x5, 7x7).
     - Uses BatchNorm2d(momentum=0.05) on all BatchNorm2d layers for smooth running stats.
     - Inverted Bottleneck expansion (48 -> 96 -> 48) with DualPoolingSE2D, LayerScale, and DropPath2D.
@@ -703,7 +703,7 @@ class InceptionNeXt2DBlock(nn.Module):
 
 class TopKContactGeometryEncoder2D(nn.Module):
     """
-    2D Spatial Contact Peak Geometry Encoder (DEC-4 — Fix 1B):
+    2D Spatial Contact Peak Geometry Encoder:
     - Selects top-K (K=12) focal contact peaks on the 149 x 99 contact map by FP32 channel L2 energy.
     - Non-collapsing Log-RBF widths: `widths = (torch.exp(self.log_rbf_widths) * 0.35).clamp(min=0.05, max=2.0)`.
     - Learnable Sigmoid Energy Confidence Gate (`energy_gate_scale`, `energy_gate_bias`) suppresses
@@ -791,7 +791,7 @@ class TopKContactGeometryEncoder2D(nn.Module):
 
 class BoundedEnergyGatedFusion(nn.Module):
     """
-    DEC-5 (B): Bounded Energy-Gated Fusion (Single Unified Class):
+    Bounded Energy-Gated Fusion:
       fused_contact = a * (1 + s * g) + s * (g * b_mod)          (residual pose-affinity combination)
       u             = LayerNorm(dim)(fused_contact)
       e_hat         = log1p(|fused_contact|)                      (log-amplitude removed by the LN)
@@ -839,7 +839,7 @@ class BoundedEnergyGatedFusion(nn.Module):
 
 class EpiCrossGate(nn.Module):
     """
-    Epi-CrossGate: Lightweight Epigenetic Cross-Attention Gating (Proposal Rank 2)
+    Epi-CrossGate: Lightweight Epigenetic Cross-Attention Gating
     Directly connects the 48-channel 2D contact representation (z_contact) with the
     11 high-resolution spatial epigenetic bins (epi_bins in R^{B, 11, 64}) from BalancedEpigenomicEncoder.
 
@@ -920,7 +920,7 @@ class SwiGLUBlock(nn.Module):
 
 class HybridBANContactNeXtReadoutHead(nn.Module):
     """
-    Hybrid BAN-Guided 2D ContactNeXt Readout Head (DEC-5.2):
+    Hybrid BAN-Guided 2D ContactNeXt Readout Head:
     Combines:
       1. Stream 1 (Global [CLS] Cross-Attention):
          Attends over all 249 tokens -> `z_cls` (B, 64) and `logit_global` (B, 1).
@@ -1093,8 +1093,8 @@ class HybridBANContactNeXtReadoutHead(nn.Module):
 
 class LegNeXt_DEC5_2(nn.Module):
     """
-    Model DEC-5.2: LegNeXt-DEC5.2 (Epi-CrossGate Readout + SmoothAsymmetricHardNegRankingLossDEC5_2)
-    Standalone implementation with zero external model dependencies.
+    Multi-scale sequence-epigenomic backbone with Epi-CrossGate readout and
+    SmoothAsymmetricHardNegRankingLoss (standalone, zero external model dependencies).
     """
     def __init__(
         self,
@@ -1210,7 +1210,8 @@ class LegNeXt_DEC5_2(nn.Module):
         gene_data: torch.Tensor,
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
-        Executes a single forward pass combining Vocabulary-Fused D-LoRA + D-23 Backbone + Hybrid BAN-ContactNeXt DEC-5.2 Decoder.
+        Executes a single forward pass combining Vocabulary-Fused D-LoRA, multi-scale
+        sequence-epigenomic backbone, and Hybrid BAN-ContactNeXt readout head.
         """
         if self.use_dlora and self.lora_en is not None and self.lora_pr is not None:
             emb_en = self.lora_en.forward_fused(enhancer_ids, self.embedding_en.weight)
@@ -1262,7 +1263,7 @@ class LegNeXt_DEC5_2(nn.Module):
         **kwargs,
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
-        Unified Forward pass for LegNeXt-DEC5.2:
+        Unified Forward pass:
         - In Training Mode (self.training=True):
             Stochastic Reverse-Complement augmentation on (E, P) pairs with probability rc_prob.
         - In Evaluation / Inference Mode (self.training=False):
@@ -1557,7 +1558,7 @@ def _resolve_locus_feats_tensor(
 class PLAEPI(LegNeXt_DEC5_2):
     """
     PLA-EPI: Path- and Locus-Aware Enhancer-Promoter Interaction Network.
-    LegNeXt-DEC5.2 backbone augmented with Genomic Distance RBF +
+    Multi-scale sequence-epigenomic backbone augmented with Genomic Distance RBF +
     67-D leakage-free locus competition & 500bp intervening chromatin encoder.
 
     Ablation flags (all default True -> exact 11,676,378-param full PLA-EPI):
@@ -1796,7 +1797,7 @@ def build_dec5_param_groups(
     verbose: bool = False,
 ) -> List[Dict]:
     """
-    Parameter-Group Partitioning for LegNeXt-DEC5.2:
+    Parameter-Group Partitioning for PLA-EPI / backbone:
     1. Backbone Group (decay_params): lr = base_lr, weight_decay = weight_decay
     2. Fragile / Gate / Norm Group (no_decay_params): lr = base_lr, weight_decay = 0.0
     3. Pretrained Token Embedding Group (emb_params): lr = effective_emb_lr, weight_decay = 0.0
@@ -1873,10 +1874,10 @@ def build_dec5_param_groups(
         groups.append({"params": emb_params, "lr": effective_emb_lr, "weight_decay": 0.0, "name": "embedding_no_decay"})
 
     if verbose:
-        print(f"[DEC-5 OPTIMIZER] Group 0 (Backbone Decay, WD={weight_decay}): {sum(p.numel() for p in decay_params):,} params ({len(decay_params)} tensors, LR={base_lr:.6e})")
-        print(f"[DEC-5 OPTIMIZER] Group 1 (No-Decay Fragile/Norms/Biases, WD=0.0): {sum(p.numel() for p in no_decay_params):,} params ({len(no_decay_params)} tensors, LR={base_lr:.6e})")
+        print(f"[OPTIMIZER] Group 0 (Backbone Decay, WD={weight_decay}): {sum(p.numel() for p in decay_params):,} params ({len(decay_params)} tensors, LR={base_lr:.6e})")
+        print(f"[OPTIMIZER] Group 1 (No-Decay Fragile/Norms/Biases, WD=0.0): {sum(p.numel() for p in no_decay_params):,} params ({len(no_decay_params)} tensors, LR={base_lr:.6e})")
         if emb_params:
-            print(f"[DEC-5 OPTIMIZER] Group 2 (Pretrained Embeddings, WD=0.0): {sum(p.numel() for p in emb_params):,} params ({len(emb_params)} tensors, LR={effective_emb_lr:.6e})")
+            print(f"[OPTIMIZER] Group 2 (Pretrained Embeddings, WD=0.0): {sum(p.numel() for p in emb_params):,} params ({len(emb_params)} tensors, LR={effective_emb_lr:.6e})")
     return groups
 
 

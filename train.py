@@ -1,17 +1,17 @@
 """
-EPINTLM Controlled Training & Evaluation Script (EPINTLM & LegNeXt-DEC5.2)
-===========================================================================
-Supports the two official models:
+EPINTLM Controlled Training & Evaluation Script (EPINTLM Baseline & PLA-EPI Backbone)
+=====================================================================================
+Supports two models:
 1. `epintlm`: Original paper baseline model (`EPINTLM` in `model/epintlm.py`)
-2. `dec5_2`: Production model (`LegNeXt_DEC5_2` in `model/legnext_dec5_2.py`)
+2. `dec5_2`: PLA-EPI sequence-epigenomic backbone (`LegNeXt_DEC5_2` in `model/pla_epi.py`)
 
 Features:
 - PyTorch DistributedDataParallel (DDP) + Automatic Mixed Precision (AMP FP16)
 - Frozen embeddings for epochs 0..unfreeze_epoch-1, followed by unfreezing with
-  differential embedding LR (`emb_lr_ratio=0.35`, WD=0.0) & cosine annealing for DEC5.2
-- SmoothAsymmetricHardNegRankingLossDEC5_2 + Online ModelEMA (decay=0.999) for DEC5.2
+  differential embedding LR (`emb_lr_ratio=0.35`, WD=0.0) & cosine annealing
+- SmoothAsymmetricHardNegRankingLoss + Online ModelEMA (decay=0.999)
 - Fast 1-strand 1:1 Validation (`use_rc=False`) + Full 2-strand RC 1:20 Test Evaluation (`use_rc=True`)
-- Kaggle Safe-Exit Guard (`EPINTLM_SAFE_RUNTIME_SEC`)
+- Configurable Safe-Exit Runtime Guard (`EPINTLM_SAFE_RUNTIME_SEC`)
 - Top-3 Checkpoint SWA (Stochastic Weight Averaging) with SyncBatchNorm reversion
 """
 
@@ -30,7 +30,7 @@ from typing import Dict, List, Optional, Tuple
 # Avoid CUDA memory fragmentation
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
-# Force unbuffered real-time UTF-8 stdout/stderr streaming across Windows/Linux/Colab
+# Force unbuffered real-time UTF-8 stdout/stderr streaming
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         try:
@@ -227,7 +227,7 @@ def select_best_checkpoint(
     target_aupr: float = 0.8154,
 ) -> Tuple[bool, bool, float, float, str]:
     """
-    Checkpoint Selection Logic for LegNeXt-DEC5.2:
+    Checkpoint Selection Logic (Dual-Win priority):
     1. Any dual-pass epoch (AUROC > target_auroc and AUPR > target_aupr) beats any non-dual-pass epoch.
     2. Among dual-pass epochs: pick max (AUROC + AUPR).
     3. Among non-dual-pass epochs: pick max of min(AUROC / target_auroc, AUPR / target_aupr).
@@ -318,14 +318,14 @@ def _compute_loss(
 # CLI & Reproducibility
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train and Evaluate EPINTLM & LegNeXt-DEC5.2")
+    parser = argparse.ArgumentParser(description="Train and Evaluate EPINTLM Baseline and PLA-EPI Backbone")
     parser.add_argument("--cell", type=str, default="HeLa-S3", help="Target cell line name")
     parser.add_argument(
         "--model",
         type=str,
         default="dec5_2",
         choices=["epintlm", "v1", "dec5_2"],
-        help="Model choice: epintlm / v1 (paper baseline) or dec5_2 (LegNeXt-DEC5.2, default)",
+        help="Model choice: epintlm / v1 (paper baseline) or dec5_2 (PLA-EPI sequence-epigenomic backbone, default)",
     )
     parser.add_argument("--emb_lr_ratio", type=float, default=None, help="Embedding LR ratio relative to fine_tune_lr on unfreeze (1.0 for epintlm, 0.35 for dec5_2)")
     parser.add_argument("--epochs", type=int, default=40, help="Total training epochs (default: 40)")
@@ -524,21 +524,14 @@ def find_epigenetic_file(cell_line: str, split: str = "train", custom_dir: str =
 
     search_dirs = [custom_dir] if custom_dir else []
     search_dirs.extend([
-        "/kaggle/working/epigenetic_features",
-        "/kaggle/working/dataset",
-        "/kaggle/working",
-        "/content/epigenetic_features",
-        "/content/dataset",
+        "./dataset/epigenetic_features",
+        "./dataset/epigenetic_data",
         "./epigenetic_features",
         "./dataset",
         f"./epigenetic_features/{cell_line}",
         f"./epigenetic_features/{alias}",
         f"./dataset/{cell_line}",
         f"./dataset/{alias}",
-        f"/content/dataset/{cell_line}",
-        f"/content/dataset/{alias}",
-        f"/content/colab/dataset/{cell_line}",
-        f"/content/colab/dataset/{alias}",
         ".",
     ])
 
@@ -581,14 +574,6 @@ def find_cell_file(cell_line: str, pattern: str) -> Optional[str]:
         os.path.join(".", "dataset", alias),
         os.path.join(script_dir, "dataset", cell_line),
         os.path.join(script_dir, "dataset", alias),
-        "/kaggle/working",
-        "/kaggle/working/dataset",
-        f"/kaggle/working/dataset/{cell_line}",
-        f"/kaggle/working/dataset/{alias}",
-        "/content",
-        "/content/dataset",
-        f"/content/dataset/{cell_line}",
-        f"/content/dataset/{alias}",
     ]
     for root in search_roots:
         if not os.path.exists(root):
@@ -695,7 +680,7 @@ def _sync_dataset_tensors(
         real_gene = real_gene[:min_len]
         if is_main:
             non_zero_pct = (real_gene > 0).float().mean() * 100
-            print(f"[DATA] Đồng bộ 55 đặc trưng biểu sinh {split.upper()}: {gene_file} (Mean={real_gene.mean():.4f}, Tỷ lệ mở={non_zero_pct:.1f}%)")
+            print(f"[DATA] Synced 55-D epigenetic features ({split.upper()}): {gene_file} (Mean={real_gene.mean():.4f}, Non-zero={non_zero_pct:.1f}%)")
         tensors = [t[:min_len] for t in dataset.tensors]
         tensors[2] = real_gene
         dataset = TensorDataset(*tensors[:5] if len(tensors) >= 5 else tensors[:4])
@@ -707,7 +692,7 @@ def _sync_dataset_tensors(
         if fe and fp:
             dist_tensor = compute_genomic_distance(fe, fp, length=len(dataset))
             if is_main:
-                print(f"[DATA] Bổ sung khoảng cách bộ gen vào dataset 4-tensor ({split.upper()}): Mean={dist_tensor.mean():.0f} bp")
+                print(f"[DATA] Added genomic distance to 4-tensor dataset ({split.upper()}): Mean={dist_tensor.mean():.0f} bp")
             dataset = TensorDataset(dataset.tensors[0], dataset.tensors[1], dataset.tensors[2], dist_tensor, dataset.tensors[3])
 
     return dataset, modified
@@ -731,7 +716,7 @@ def _build_dataset_from_raw(
 
     gene_file = find_epigenetic_file(cell_line, split=split, custom_dir=epigenetic_dir)
     if not gene_file:
-        err = f"[LỖI ĐẦU VÀO BẮT BUỘC] Không tìm thấy file biểu sinh 55 chiều {split.upper()} cho {cell_line} trong thư mục '{epigenetic_dir}'! Dừng tiến trình ngay lập tức."
+        err = f"[REQUIRED INPUT ERROR] Missing 55-D epigenetic file ({split.upper()}) for {cell_line} in '{epigenetic_dir}'."
         if is_main:
             print(err, flush=True)
         raise FileNotFoundError(err)
@@ -739,12 +724,12 @@ def _build_dataset_from_raw(
     gene_data = torch.load(gene_file, weights_only=False).float()
     if is_main:
         non_zero_pct = (gene_data > 0).float().mean() * 100
-        print(f"[DATA] Đặc trưng biểu sinh 55 chiều {split.upper()}: {gene_file} (Mean={gene_data.mean():.4f}, Tỷ lệ mở={non_zero_pct:.1f}%)")
+        print(f"[DATA] Loaded 55-D epigenetic features ({split.upper()}): {gene_file} (Mean={gene_data.mean():.4f}, Non-zero={non_zero_pct:.1f}%)")
 
     min_len = min(len(gene_data), len(labels_raw), len(enh_ids), len(prom_ids))
     if len(gene_data) != len(labels_raw):
         if is_main:
-            print(f"[DATA] Căn chỉnh độ dài gene_data ({len(gene_data)}) và nhãn ({len(labels_raw)}) -> {min_len} mẫu.")
+            print(f"[DATA] Aligned gene_data ({len(gene_data)}) and labels ({len(labels_raw)}) -> {min_len} samples.")
         gene_data = gene_data[:min_len]
         enh_ids = enh_ids[:min_len]
         prom_ids = prom_ids[:min_len]
@@ -752,7 +737,7 @@ def _build_dataset_from_raw(
 
     dist_tensor = compute_genomic_distance(fe, fp, length=min_len)
     if is_main:
-        print(f"[DATA] Khoảng cách bộ gen ({split.upper()}): Mean={dist_tensor.mean():.0f} bp, Min={dist_tensor.min():.0f} bp, Max={dist_tensor.max():.0f} bp")
+        print(f"[DATA] Genomic distance ({split.upper()}): Mean={dist_tensor.mean():.0f} bp, Min={dist_tensor.min():.0f} bp, Max={dist_tensor.max():.0f} bp")
 
     return TensorDataset(enh_ids, prom_ids, gene_data, dist_tensor, labels_tensor), labels_tensor
 
@@ -762,13 +747,8 @@ def _pt_candidates(cell_line: str, suffix: str = "") -> List[str]:
     return [
         f"./data/nu_{cell_line}_combined_dataset{suffix}.pt",
         f"./data/nu_{alias}_combined_dataset{suffix}.pt",
-        f"/kaggle/working/data/nu_{cell_line}_combined_dataset{suffix}.pt",
-        f"/kaggle/working/nu_{cell_line}_combined_dataset{suffix}.pt",
         f"./dataset/{cell_line}/nu_{cell_line}_combined_dataset{suffix}.pt",
         f"./dataset/{alias}/nu_{alias}_combined_dataset{suffix}.pt",
-        f"/content/data/nu_{cell_line}_combined_dataset{suffix}.pt",
-        f"/content/colab/data/nu_{cell_line}_combined_dataset{suffix}.pt",
-        f"/content/nu_{cell_line}_combined_dataset{suffix}.pt",
     ]
 
 
@@ -797,25 +777,25 @@ def load_dataset(
 
         if f_e and f_p and f_l:
             if is_main:
-                print(f"[DATA] Tìm thấy file FASTA & nhãn ({cell_line}):\n  • Enhancer: {f_e}\n  • Promoter: {f_p}\n  • Label: {f_l}\nĐang token hóa...", flush=True)
+                print(f"[DATA] Found FASTA & label files ({cell_line}):\n  - Enhancer: {f_e}\n  - Promoter: {f_p}\n  - Label: {f_l}\nTokenizing...", flush=True)
             real_dataset, _ = _build_dataset_from_raw(cell_line, "train", epigenetic_dir, f_e, f_p, f_l, is_main=is_main)
             os.makedirs("data", exist_ok=True)
             save_pt = f"./data/nu_{cell_line}_combined_dataset.pt"
             if is_main:
                 torch.save(real_dataset, save_pt)
-                print(f"[DATA] Lưu dataset vào: {save_pt}", flush=True)
+                print(f"[DATA] Saved dataset to: {save_pt}", flush=True)
             if is_distributed:
                 dist.barrier()
             pt_file = save_pt
 
     if pt_file:
         if is_main:
-            print(f"[DATA] Nạp dataset từ: {pt_file}", flush=True)
+            print(f"[DATA] Loading dataset from: {pt_file}", flush=True)
         try:
             dataset = torch.load(pt_file, weights_only=False)
             total_samples = len(dataset)
             if total_samples < 5000:
-                err = f"[LỖI ĐẦU VÀO BẮT BUỘC] Tập TRAIN nạp từ {pt_file} chỉ có {total_samples:,} mẫu (< 5,000 mẫu chuẩn)! Dữ liệu bị thiếu hoặc không hợp lệ. Tiến trình dừng lại ngay lập tức."
+                err = f"[REQUIRED INPUT ERROR] Train set loaded from {pt_file} has only {total_samples:,} samples (< 5,000 expected)."
                 if is_main:
                     print(err, flush=True)
                 raise ValueError(err)
@@ -838,7 +818,7 @@ def load_dataset(
             pos_count = int(np.sum(raw_labels == 1))
             neg_count = total_samples - pos_count
             if is_main:
-                print(f"[DATA] Tổng số mẫu: {total_samples:,} (Dương: {pos_count:,} | Âm: {neg_count:,})")
+                print(f"[DATA] Total samples: {total_samples:,} (Pos: {pos_count:,} | Neg: {neg_count:,})")
 
             # Group-aware stratified train/val split (isolates all 20x-augmented siblings)
             indices = np.arange(total_samples)
@@ -854,7 +834,7 @@ def load_dataset(
                 if remainder > 0:
                     train_idx.extend(range(num_groups * 20, total_samples))
                 if is_main:
-                    print(f"[DATA] Split: {len(train_idx):,} train, {len(val_idx):,} val (Group-aware 100% cách ly, {num_groups} groups + {remainder} rem)")
+                    print(f"[DATA] Split: {len(train_idx):,} train, {len(val_idx):,} val (Group-aware 90/10, {num_groups} groups + {remainder} rem)")
             elif pos_count > 5:
                 train_idx, val_idx = train_test_split(indices, test_size=0.15, stratify=raw_labels, random_state=2026)
             else:
@@ -901,14 +881,14 @@ def load_dataset(
             val_loader = DataLoader(val_ds, batch_size=eval_batch_size, shuffle=False, pin_memory=use_pin_memory, num_workers=2)
             return train_loader, val_loader, 1.0, train_sampler
         except Exception as e:
-            print(f"[RANK {global_rank}] ⚠️ Lỗi đọc file {pt_file}: {e}", flush=True)
+            print(f"[RANK {global_rank}] [ERROR] Failed to read {pt_file}: {e}", flush=True)
             raise
 
     err_msg = (
         f"\n=================================================================\n"
-        f"[LỖI NGHIÊM TRỌNG] Không tìm thấy dữ liệu FASTA hoặc nhãn cho {cell_line}!\n"
-        f"Hãy đảm bảo file {cell_line}_enhancer_train.fasta, {cell_line}_promoter_train.fasta,\n"
-        f"và {cell_line}_label_train.txt đã được giải nén đúng vào dataset/{cell_line} hoặc thư mục làm việc.\n"
+        f"[FATAL ERROR] Missing FASTA or label files for {cell_line}!\n"
+        f"Ensure {cell_line}_enhancer_train.fasta, {cell_line}_promoter_train.fasta,\n"
+        f"and {cell_line}_label_train.txt are extracted into ./dataset/{cell_line}.\n"
         f"================================================================="
     )
     if is_main:
@@ -924,30 +904,30 @@ def get_test_loader(cell_line: str, batch_size: int = 64, epigenetic_dir: str = 
         try:
             test_ds = torch.load(pt_test_file, weights_only=False)
             test_ds, _ = _sync_dataset_tensors(test_ds, cell_line, "test", epigenetic_dir, is_main=True)
-            print(f"[DATA] Nạp tập TEST từ: {pt_test_file} ({len(test_ds):,} mẫu)")
+            print(f"[DATA] Loaded TEST set from: {pt_test_file} ({len(test_ds):,} samples)")
             return DataLoader(test_ds, batch_size=batch_size, shuffle=False, pin_memory=use_pin_memory, num_workers=2)
         except Exception as e:
-            print(f"[WARN] Không đọc được {pt_test_file}: {e}")
+            print(f"[WARN] Failed to read {pt_test_file}: {e}")
 
     fe = find_cell_file(cell_line, "enhancer_test.fasta")
     fp = find_cell_file(cell_line, "promoter_test.fasta")
     fl = find_cell_file(cell_line, "label_test.txt")
 
     if not (fe and fp and fl):
-        err = f"[LỖI ĐẦU VÀO BẮT BUỘC] Thiếu file dữ liệu TEST cho dòng tế bào {cell_line}! fe={fe}, fp={fp}, fl={fl}. Dừng tiến trình ngay lập tức."
+        err = f"[REQUIRED INPUT ERROR] Missing TEST data files for {cell_line}: fe={fe}, fp={fp}, fl={fl}."
         print(err, flush=True)
         raise FileNotFoundError(err)
 
-    print(f"[DATA] Nạp tập TEST độc lập ({cell_line}) từ:\n  • Enhancer: {fe}\n  • Promoter: {fp}\n  • Label: {fl}")
+    print(f"[DATA] Loading independent TEST set ({cell_line}) from:\n  - Enhancer: {fe}\n  - Promoter: {fp}\n  - Label: {fl}")
     test_ds, labels_tensor = _build_dataset_from_raw(cell_line, "test", epigenetic_dir, fe, fp, fl, is_main=True)
     if len(test_ds) < 1000:
-        err = f"[LỖI ĐẦU VÀO BẮT BUỘC] Tập TEST có {len(test_ds):,} mẫu (< 1,000 mẫu chuẩn)! Dữ liệu không đầy đủ, dừng tiến trình."
+        err = f"[REQUIRED INPUT ERROR] TEST set has only {len(test_ds):,} samples (< 1,000 expected)."
         print(err, flush=True)
         raise ValueError(err)
 
     pos_test = int(sum(labels_tensor.numpy()))
     neg_test = len(labels_tensor) - pos_test
-    print(f"[DATA] Test Loader: {len(labels_tensor):,} mẫu (Dương: {pos_test:,} | Âm: {neg_test:,})")
+    print(f"[DATA] Test Loader: {len(labels_tensor):,} samples (Pos: {pos_test:,} | Neg: {neg_test:,})")
     return DataLoader(test_ds, batch_size=batch_size, shuffle=False, pin_memory=use_pin_memory, num_workers=2)
 
 
@@ -1068,7 +1048,7 @@ def _run_swa_postprocess(
     swa_better = swa_aupr > single_best_metrics["AUPR"] and swa_auroc > target_auroc
     if swa_better:
         shutil.copyfile(swa_ckpt_path, best_ckpt_path)
-        print(f"[SWA -> BEST] SWA vượt Single Best (+{swa_aupr - single_best_metrics['AUPR']:.4f} AUPR) -> Cập nhật {best_ckpt_path}!")
+        print(f"[SWA -> BEST] SWA outperformed Single Best (+{swa_aupr - single_best_metrics['AUPR']:.4f} AUPR) -> Updated {best_ckpt_path}!")
         return raw_model, swa_metrics, swa_auroc, swa_aupr, True
 
     if os.path.exists(best_ckpt_path):
@@ -1096,9 +1076,9 @@ def main():
     effective_batch = args.batch_size * world_size * args.accum_steps
     if is_main:
         print("=" * 65)
-        print(f"[START] Huấn luyện EPINTLM ({resolved_model.upper()}) | Dòng tế bào: {args.cell}")
-        print(f"[CONFIG] Thiết bị: {device} (World Size: {world_size}) | Epochs: {args.epochs}")
-        print(f"[CONFIG] Batch/GPU: {args.batch_size} (x{world_size} GPUs x{args.accum_steps} accum -> Hiệu dụng: {effective_batch})")
+        print(f"[START] Training ({resolved_model.upper()}) | Cell Line: {args.cell}")
+        print(f"[CONFIG] Device: {device} (World Size: {world_size}) | Epochs: {args.epochs}")
+        print(f"[CONFIG] Batch/GPU: {args.batch_size} (x{world_size} GPUs x{args.accum_steps} accum -> Effective: {effective_batch})")
         print(f"[CONFIG] AMP FP16: {args.fp16} | LR: {args.lr} -> {args.fine_tune_lr} | Weight Decay: {args.weight_decay}")
         print("=" * 65)
 
@@ -1133,14 +1113,14 @@ def main():
     flops = 0
     if is_main:
         desc = (
-            "LegNeXt-DEC5.2 (Epi-CrossGate Readout + Logit-L2 Reg logit_reg=1e-4 + Online ModelEMA decay=0.999)"
+            "PLA-EPI Backbone (Epi-CrossGate Readout + Logit-L2 Reg logit_reg=1e-4 + Online ModelEMA decay=0.999)"
             if is_dec5_2
-            else "EPINTLM Baseline (Chuẩn 100% nguyên bản bài báo gốc PMC12908682)"
+            else "EPINTLM Baseline (Original paper architecture, PMC12908682)"
         )
         print(f"[MODEL] {desc}")
         total_params = sum(p.numel() for p in raw_model.parameters())
         num_backbone_params = sum(p.numel() for name, p in raw_model.named_parameters() if "embedding" not in name)
-        print(f"[PARAMS] Tổng số tham số: {total_params:,} | Backbone+Head: {num_backbone_params:,}")
+        print(f"[PARAMS] Total parameters: {total_params:,} | Backbone+Head: {num_backbone_params:,}")
 
         try:
             from torch.utils.flop_counter import FlopCounterMode
@@ -1152,7 +1132,7 @@ def main():
             with FlopCounterMode(display=False) as fc, torch.no_grad():
                 _ = _forward_model(raw_model, raw_model, d_e, d_p, d_g, d_dist, use_rc=False)
             flops = fc.get_total_flops()
-            print(f"[COMPUTE] Độ phức tạp tính toán: {flops / 1e9:.4f} GFLOPs")
+            print(f"[COMPUTE] Computational complexity: {flops / 1e9:.4f} GFLOPs")
         except Exception:
             pass
 
@@ -1195,11 +1175,11 @@ def main():
 
     if is_main:
         loss_name = (
-            "SmoothAsymmetricHardNegRankingLossDEC5_2 (DEC-5.2: pos_weight=1.0, hn_mod=0.25, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank=0.15, logit_reg=1e-4)"
+            "SmoothAsymmetricHardNegRankingLoss (pos_weight=1.0, hn_mod=0.25, gamma=1.5, margin=1.0, temp=0.5, tau0=3.0, tau_max=6.0, lambda_rank=0.15, logit_reg=1e-4)"
             if is_dec5_2
             else type(criterion).__name__
         )
-        print(f"[LOSS] Hàm mất mát huấn luyện: {loss_name} | Trọng số mẫu dương: x{effective_pos_weight:.2f}")
+        print(f"[LOSS] Training loss: {loss_name} | pos_weight: x{effective_pos_weight:.2f}")
 
     # Optimizer & Scheduler
     if is_dec5_2:
@@ -1269,7 +1249,7 @@ def main():
 
     if args.resume and os.path.exists(args.resume):
         if is_main:
-            print(f"[RESUME] Đang nạp trạng thái huấn luyện từ: {args.resume}", flush=True)
+            print(f"[RESUME] Loading training state from: {args.resume}", flush=True)
         ckpt = torch.load(args.resume, map_location=device, weights_only=False)
         if isinstance(ckpt, dict) and "model_state_dict" in ckpt:
             raw_model.load_state_dict(ckpt["model_state_dict"])
@@ -1312,7 +1292,7 @@ def main():
                     scheduler.load_state_dict(ckpt["scheduler_state_dict"])
             except Exception as e:
                 if is_main:
-                    print(f"[RESUME WARN] Không nạp trực tiếp được optimizer/scheduler state: {e}", flush=True)
+                    print(f"[RESUME WARN] Could not load optimizer/scheduler state directly: {e}", flush=True)
         else:
             raw_model.load_state_dict(ckpt)
 
@@ -1328,7 +1308,7 @@ def main():
                 ratio = args.emb_lr_ratio if args.emb_lr_ratio is not None else 1.0
             emb_lr = args.fine_tune_lr * ratio
             if is_main:
-                print(f"\n[UNFREEZE] Epoch {epoch + 1:02d}: Cập nhật embedding (Backbone LR = {args.fine_tune_lr:.6f}, Emb LR = {emb_lr:.6f}, Emb WD = 0.0)")
+                print(f"\n[UNFREEZE] Epoch {epoch + 1:02d}: Unfreezing embeddings (Backbone LR = {args.fine_tune_lr:.6f}, Emb LR = {emb_lr:.6f}, Emb WD = 0.0)")
 
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -1474,10 +1454,10 @@ def main():
                     metrics["balanced_score"] = float(min(auroc_val / target_auroc, aupr_val / target_aupr))
 
                     if (auroc_val > target_auroc) and (aupr_val > target_aupr):
-                        print(f"  ★ DUAL-WIN ACHIEVED (AUROC > {target_auroc:.4f} & AUPR > {target_aupr:.4f})!", flush=True)
+                        print(f"  * DUAL-WIN ACHIEVED (AUROC > {target_auroc:.4f} & AUPR > {target_aupr:.4f})!", flush=True)
 
                     cand_str = f" [{best_candidate.upper()}]"
-                    print(f"  [DEC-5.2 SELECTION]{cand_str} Ep {epoch + 1:02d}: {reason}", flush=True)
+                    print(f"  [SELECTION]{cand_str} Ep {epoch + 1:02d}: {reason}", flush=True)
 
                     if is_new_best:
                         best_dual_pass = new_dual_pass
@@ -1488,7 +1468,7 @@ def main():
                         best_epoch = epoch + 1
                         best_ckpt_path = os.path.join(output_dir, "best_model.pt")
                         torch.save(best_candidate_model.state_dict(), best_ckpt_path)
-                        print(f"  [SAVE] Checkpoint tốt nhất DEC-5.2{cand_str} ({reason}) -> {best_ckpt_path}")
+                        print(f"  [SAVE] Best checkpoint{cand_str} ({reason}) -> {best_ckpt_path}")
 
                     if epoch + 1 > args.unfreeze_epoch:
                         if len(top_k_ckpts) < 3 or (aupr_val + auroc_val) > (top_k_ckpts[-1][0] + top_k_ckpts[-1][1]):
@@ -1514,16 +1494,16 @@ def main():
                         best_ckpt_path = os.path.join(output_dir, "best_model.pt")
                         torch.save(raw_model.state_dict(), best_ckpt_path)
                         tag = (
-                            f"Đạt chuẩn {args.cell} (>{target_auroc:.3f}/{target_aupr:.3f})"
+                            f"Target met {args.cell} (>{target_auroc:.3f}/{target_aupr:.3f})"
                             if dual_pass
                             else f"AUROC={test_metrics['AUROC']:.4f}, AUPR={test_metrics['AUPR']:.4f}"
                         )
-                        print(f"  [SAVE] Checkpoint tốt nhất ({tag}) -> {best_ckpt_path}")
+                        print(f"  [SAVE] Best checkpoint ({tag}) -> {best_ckpt_path}")
             elif metrics["AUPR"] > best_val_aupr:
                 best_val_aupr = metrics["AUPR"]
                 best_ckpt_path = os.path.join(output_dir, "best_model.pt")
                 torch.save(raw_model.state_dict(), best_ckpt_path)
-                print(f"  [SAVE] Checkpoint tốt nhất (Val AUPR 1:1 = {best_val_aupr:.4f}) -> {best_ckpt_path}")
+                print(f"  [SAVE] Best checkpoint (Val AUPR 1:1 = {best_val_aupr:.4f}) -> {best_ckpt_path}")
 
             torch.save(raw_model.state_dict(), os.path.join(output_dir, "final_model.pt"))
             torch.save(
@@ -1559,7 +1539,7 @@ def main():
             should_stop = int(stop_tensor.item())
         if should_stop > 0:
             if is_main:
-                print("\n[SAFE-EXIT] Đã đạt mốc thời gian an toàn. Tự động dừng vòng lặp để lưu trọn vẹn kết quả!", flush=True)
+                print("\n[SAFE-EXIT] Reached max safe runtime limit. Stopping loop cleanly to save results.", flush=True)
             break
 
     if is_main:
@@ -1569,10 +1549,10 @@ def main():
 
         if test_loader is not None:
             print("\n" + "=" * 65)
-            print(f"[EVAL] Đánh giá trên tập test độc lập ({args.cell})...")
+            print(f"[EVAL] Evaluating on independent test set ({args.cell})...")
             best_ckpt_path = os.path.join(output_dir, "best_model.pt")
             if os.path.exists(best_ckpt_path):
-                print(f"[LOAD] Nạp checkpoint: {best_ckpt_path}")
+                print(f"[LOAD] Loading checkpoint: {best_ckpt_path}")
                 raw_model.load_state_dict(torch.load(best_ckpt_path, map_location=device))
 
             single_best_metrics = evaluate(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
@@ -1603,7 +1583,7 @@ def main():
                     best_test_aupr = max(best_test_aupr, swa_aupr)
 
             print("=" * 65)
-            print(f"[RESULT] Kết quả cuối cùng trên tập test độc lập ({args.cell}):")
+            print(f"[RESULT] Final results on independent test set ({args.cell}):")
             print(f"  AUROC = {final_test_metrics['AUROC']:.4f} | AUPR = {final_test_metrics['AUPR']:.4f}")
             print("=" * 65)
 
@@ -1635,8 +1615,8 @@ def main():
             f.write(f"Best Test AUPR (1:20): {best_test_aupr:.4f}\n")
 
         print("\n" + "=" * 65)
-        print(f"[FINISH] Hoàn tất huấn luyện trong {(time.time() - start_time) / 60:.2f} phút.")
-        print(f"[OUTPUT] Checkpoints và logs lưu tại: {output_dir}")
+        print(f"[FINISH] Training completed in {(time.time() - start_time) / 60:.2f} min.")
+        print(f"[OUTPUT] Checkpoints and logs saved to: {output_dir}")
         print("=" * 65)
 
     if is_distributed:

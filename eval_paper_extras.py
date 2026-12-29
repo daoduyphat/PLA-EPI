@@ -8,13 +8,13 @@ and 1:20 independent test `.pt` datasets to compute:
   3. GPU Inference Latency (ms/sample) & Peak VRAM (MB) for EPINTLM vs. PLA-EPI
   4. Fig. S1: 6-Cell ROC & PR Curves (300 DPI PNG)
 
-Example usage (on Kaggle or local GPU with datasets mounted):
+Example usage:
   python eval_paper_extras.py \
-    --data-dir /kaggle/input/epintlm-datasets \
-    --locus67-dir /kaggle/input/pla-epi-clean-locus67 \
-    --pla-ckpt-root /kaggle/input/pla-epi-checkpoints \
-    --base-ckpt-root /kaggle/input/epintlm-fixed-checkpoints \
-    --out-dir ./paper_extras_outputs
+    --data-dir ./dataset/epigenetic_features \
+    --locus67-dir ./data/pla_epi_features \
+    --pla-ckpt-root ./outputs/pla_epi \
+    --base-ckpt-root ./outputs/epintlm_fixed \
+    --out-dir ./outputs/paper_extras
 """
 
 import argparse
@@ -275,7 +275,7 @@ def main():
     parser.add_argument("--locus67-dir", required=True)
     parser.add_argument("--pla-ckpt-root", required=True)
     parser.add_argument("--base-ckpt-root", required=True)
-    parser.add_argument("--out-dir", default="./paper_extras_outputs")
+    parser.add_argument("--out-dir", default="./outputs/paper_extras")
     parser.add_argument("--n-boot", type=int, default=1000)
     args = parser.parse_args()
 
@@ -288,12 +288,14 @@ def main():
 
     for cell in CELLS:
         base_ckpt = _find_ckpt(args.base_ckpt_root, cell, [
-            "{cell}_V1_Outputs/best_model.pt",
             "{cell}/best_model.pt",
+            "outputs_{cell}_epintlm/best_model.pt",
+            "{cell}_V1_Outputs/best_model.pt",
         ])
         pla_ckpt = _find_ckpt(args.pla_ckpt_root, cell, [
-            "{cell}_WithinCell_CleanLocus500bp_Outputs/best_model.pt",
+            "{cell}_PLA_EPI_Outputs/best_model.pt",
             "{cell}/best_model.pt",
+            "{cell}_WithinCell_CleanLocus500bp_Outputs/best_model.pt",
         ])
 
         base_loader = get_test_loader(cell_line=cell, batch_size=64, epigenetic_dir=args.data_dir)

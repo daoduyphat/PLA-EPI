@@ -4,7 +4,7 @@ EPINTLM & PLA-EPI Model Registry
 Maintained Architectures:
 - epintlm / v1 / baseline: Original Paper Baseline (PMC12908682)
 - pla_epi / plaepi / pla-epi: PLA-EPI (Path- and Locus-Aware Enhancer-Promoter Interaction Network)
-- dec5_2 / dec-5.2: LegNeXt-DEC5.2 Backbone
+- dec5_2 / dec-5.2: PLA-EPI Sequence-Epigenomic Backbone (no 67-D locus branch)
 """
 
 from .ema import ModelEMA

@@ -1,5 +1,5 @@
 """
-EPINTLM Model DEC-6: Online Exponential Moving Average (ModelEMA)
+PLA-EPI: Online Exponential Moving Average (ModelEMA)
 Implements an online EMA tracking model with:
 1. Decay warmup schedule: d_t = min(decay, (1 + t) / (10 + t))
 2. AMP GradScaler step-skip detection (preserves EMA state when FP16 overflow occurs)

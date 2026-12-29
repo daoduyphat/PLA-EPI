@@ -83,9 +83,9 @@ EVAL_CONDITIONS: List[Tuple[str, bool, Optional[List[int]]]] = [
 
 def _resolve_ckpt_dir(ckpt_root: str, cell: str) -> str:
     candidates = [
-        os.path.join(ckpt_root, f"{cell}_WithinCell_CleanLocus500bp_Outputs"),
         os.path.join(ckpt_root, f"{cell}_PLA_EPI_Outputs"),
         os.path.join(ckpt_root, cell),
+        os.path.join(ckpt_root, f"{cell}_WithinCell_CleanLocus500bp_Outputs"),
     ]
     for path in candidates:
         if os.path.isfile(os.path.join(path, "best_model.pt")):
@@ -339,8 +339,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--ckpt_root",
         type=str,
-        default="E:/EPINTLM/outputs/04_Breakthrough_AntiLeakage",
-        help="Root directory containing <Cell>_WithinCell_CleanLocus500bp_Outputs/best_model.pt",
+        default="./outputs/pla_epi",
+        help="Root directory containing per-cell checkpoints (<Cell>_PLA_EPI_Outputs/best_model.pt or <Cell>/best_model.pt; default: ./outputs/pla_epi)",
     )
     parser.add_argument(
         "--dataset_root",
