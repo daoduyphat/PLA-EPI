@@ -1,16 +1,25 @@
 cff-version: 1.2.0
-title: "PLA-EPI: Path- and Locus-Aware Enhancer-Promoter Interaction Network"
+title: "PLA-EPI: Modeling Intervening Chromatin and Locus Geometry for Enhancer-Promoter Interaction Prediction"
 message: "If you use this software, please cite it using the metadata from this file."
 type: software
 authors:
+  - family-names: "Tran"
+    given-names: "Quang Tiep"
   - family-names: "Dao Duy"
     given-names: "Phat"
+  - family-names: "Nguyen"
+    given-names: "Son Minh"
+  - family-names: "Ha Manh"
+    given-names: "Hung"
+  - family-names: "Le"
+    given-names: "Nguyen Quoc Khanh"
 repository-code: "https://github.com/daoduyphat/PLA-EPI"
 license: MIT
 year: 2026
 keywords:
   - enhancer-promoter interaction
+  - intervening chromatin
+  - ctcf
+  - locus geometry
   - deep learning
-  - chromatin
-  - genomics
   - targetfinder
