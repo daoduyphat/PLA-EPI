@@ -18,7 +18,15 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from model import ModelEMA, SmoothAsymmetricHardNegRankingLoss, build_model, build_pla_epi_param_groups
+from model import (
+    ABLATION_MODES,
+    ModelEMA,
+    SmoothAsymmetricHardNegRankingLoss,
+    apply_ablation_input_masks,
+    build_model,
+    build_pla_epi_param_groups,
+    get_ablation_model_kwargs,
+)
 from train import (
     GroupBalancedSampler,
     _amp_autocast,
@@ -95,6 +103,7 @@ def _build_eval_loader(
         shuffle=False,
         pin_memory=torch.cuda.is_available(),
         num_workers=num_workers,
+        persistent_workers=(num_workers > 0),
     )
 
 
@@ -102,6 +111,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="4-to-1-to-1 Cross-Cell training & evaluation for PLA-EPI.")
     parser.add_argument("--test_cell", type=str, required=True, choices=ALL_CELLS)
     parser.add_argument("--val_cell", type=str, default="", choices=[""] + ALL_CELLS)
+    parser.add_argument("--ablation", type=str, default="full", choices=list(ABLATION_MODES))
     parser.add_argument("--locus_feat_dir", type=str, required=True)
     parser.add_argument("--epigenetic_dir", type=str, default="")
     parser.add_argument("--output_dir", type=str, default="")
@@ -118,6 +128,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num_workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--fp16", action="store_true")
+    parser.add_argument("--compile", action="store_true", help="Use torch.compile for faster GPU execution")
     return parser.parse_args()
 
 
@@ -125,18 +136,27 @@ def main() -> None:
     args = parse_args()
     set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if torch.cuda.is_available():
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
 
     val_cell = args.val_cell or DEFAULT_VAL_CELL[args.test_cell]
     if val_cell == args.test_cell:
         raise ValueError(f"val_cell ({val_cell}) cannot equal test_cell ({args.test_cell}).")
     train_cells = [c for c in ALL_CELLS if c not in {args.test_cell, val_cell}]
 
-    output_dir = args.output_dir or f"./outputs/CrossCell_PLA_EPI_{args.test_cell}"
+    if args.output_dir:
+        output_dir = args.output_dir
+    elif args.ablation != "full":
+        output_dir = f"./outputs/CrossCell_PLA_EPI_{args.ablation}_{args.test_cell}"
+    else:
+        output_dir = f"./outputs/CrossCell_PLA_EPI_{args.test_cell}"
     os.makedirs(output_dir, exist_ok=True)
 
     print("=" * 72, flush=True)
-    print(f"[CROSS-CELL 4-to-1-to-1] Train={train_cells} | Val={val_cell} | Test={args.test_cell}", flush=True)
-    print(f"[CONFIG] Device={device} | Batch={args.batch_size}x{args.accum_steps} | Epochs={args.epochs} | Seed={args.seed}", flush=True)
+    print(f"[CROSS-CELL 4-to-1-to-1] Train={train_cells} | Val={val_cell} | Test={args.test_cell} | Ablation={args.ablation}", flush=True)
+    print(f"[CONFIG] Device={device} | Batch={args.batch_size}x{args.accum_steps} | Epochs={args.epochs} | Seed={args.seed} | Compile={args.compile}", flush=True)
     print("=" * 72, flush=True)
 
     full_lists = ([], [], [], [], [], [])
@@ -183,13 +203,19 @@ def main() -> None:
         sampler=train_sampler,
         pin_memory=torch.cuda.is_available(),
         num_workers=args.num_workers,
+        persistent_workers=(args.num_workers > 0),
         drop_last=True,
     )
     val_loader = _build_eval_loader(val_cell, args.locus_feat_dir, args.epigenetic_dir, args.batch_size * 2, args.num_workers)
     test_loader = _build_eval_loader(args.test_cell, args.locus_feat_dir, args.epigenetic_dir, args.batch_size * 2, args.num_workers)
 
-    model = build_model("pla_epi").to(device)
-    ema = ModelEMA(model, decay=args.ema_decay)
+    if args.ablation == "no_dlora":
+        args.unfreeze_epoch = -1
+
+    model_kwargs = get_ablation_model_kwargs(args.ablation)
+    raw_model = build_model("pla_epi", **model_kwargs).to(device)
+    model = torch.compile(raw_model) if (args.compile and hasattr(torch, "compile")) else raw_model
+    ema = ModelEMA(raw_model, decay=args.ema_decay)
     criterion = SmoothAsymmetricHardNegRankingLoss(
         pos_weight=1.0,
         label_smoothing=0.0,
@@ -205,7 +231,7 @@ def main() -> None:
     val_criterion = nn.BCEWithLogitsLoss().to(device)
 
     optimizer = torch.optim.Adam(
-        build_pla_epi_param_groups(model, args.lr, args.weight_decay, emb_lr_ratio=args.emb_lr_ratio, verbose=True),
+        build_pla_epi_param_groups(raw_model, args.lr, args.weight_decay, emb_lr_ratio=args.emb_lr_ratio, verbose=True),
         lr=args.lr,
     )
     for g in optimizer.param_groups:
@@ -222,43 +248,47 @@ def main() -> None:
         train_sampler.set_epoch(epoch)
         model.train()
 
-        if args.unfreeze_epoch >= 0 and epoch == args.unfreeze_epoch and hasattr(model, "embedding_en"):
+        if args.unfreeze_epoch >= 0 and epoch == args.unfreeze_epoch and hasattr(raw_model, "embedding_en"):
             emb_lr = args.fine_tune_lr * args.emb_lr_ratio
             print(f"\n[UNFREEZE] Epoch {epoch + 1:02d}: Backbone LR={args.fine_tune_lr:.6f}, Emb LR={emb_lr:.6f}", flush=True)
-            model.embedding_en.weight.requires_grad = True
-            model.embedding_pr.weight.requires_grad = True
+            raw_model.embedding_en.weight.requires_grad = True
+            raw_model.embedding_pr.weight.requires_grad = True
             for g in optimizer.param_groups:
                 g["lr"] = args.fine_tune_lr
                 g["initial_lr"] = args.fine_tune_lr
-            trainable_emb = [p for n, p in model.named_parameters() if "embedding" in n and p.requires_grad]
+            trainable_emb = [p for n, p in raw_model.named_parameters() if "embedding" in n and p.requires_grad]
             if trainable_emb:
                 optimizer.add_param_group({"params": trainable_emb, "lr": emb_lr, "initial_lr": emb_lr, "weight_decay": 0.0})
             scheduler = _build_dec5_2_unfreeze_scheduler(optimizer, args.epochs, epoch)
+            if args.compile and hasattr(torch, "compile"):
+                torch._dynamo.reset()
+                model = torch.compile(raw_model)
 
         optimizer.zero_grad(set_to_none=True)
         num_steps = len(train_loader)
         ep_t0 = time.time()
         for step, batch in enumerate(train_loader):
             e_ids, p_ids, g_data, dist_data, locus_feats, labels = _unpack_withincell_batch(batch, device)
+            g_data, locus_feats = apply_ablation_input_masks(args.ablation, g_data, locus_feats)
             with _amp_autocast(device, args.fp16):
-                probs, attn_dict = _forward_pla_epi(model, model, e_ids, p_ids, g_data, dist_data, locus_feats, use_rc=True)
+                probs, attn_dict = _forward_pla_epi(model, raw_model, e_ids, p_ids, g_data, dist_data, locus_feats, use_rc=True)
             probs_fp32 = probs.float().clamp(min=1e-7, max=1.0 - 1e-7)
             loss = _compute_loss(criterion, probs_fp32, labels.view_as(probs_fp32).float(), attn_dict)
             scaler.scale(loss / args.accum_steps).backward()
             if (step + 1) % args.accum_steps == 0 or (step + 1) == num_steps:
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                torch.nn.utils.clip_grad_norm_(raw_model.parameters(), max_norm=1.0)
                 scale_before = scaler.get_scale() if args.fp16 else 1.0
                 scaler.step(optimizer)
                 scaler.update()
                 scale_after = scaler.get_scale() if args.fp16 else 1.0
-                ema.update(model, step_skipped=(args.fp16 and scale_after < scale_before))
+                ema.update(raw_model, step_skipped=(args.fp16 and scale_after < scale_before))
                 optimizer.zero_grad(set_to_none=True)
             if (step + 1) % 50 == 0 or (step + 1) == num_steps:
                 print(f"  [EP {epoch + 1:02d}] Step {step + 1}/{num_steps} | {time.time() - ep_t0:.1f}s", flush=True)
 
         scheduler.step()
-        val_res = evaluate_pla_epi(ema.ema_model, val_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
+        val_res = evaluate_pla_epi(ema.ema_model, val_loader, val_criterion, device, use_rc=True, fp16=args.fp16, ablation=args.ablation)
         cand_name, cand_state = "ema", ema.ema_model.state_dict()
         score = val_res["AUPR"] + 0.5 * val_res["AUROC"]
         print(
@@ -274,12 +304,13 @@ def main() -> None:
             torch.save({"epoch": best_epoch, "model_state_dict": safe_state, "val_metrics": val_res}, best_ckpt)
 
     ckpt = torch.load(best_ckpt, map_location=device, weights_only=False)
-    model.load_state_dict(ckpt["model_state_dict"])
-    test_res = evaluate_pla_epi(model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16)
+    raw_model.load_state_dict(ckpt["model_state_dict"])
+    test_res = evaluate_pla_epi(raw_model, test_loader, val_criterion, device, use_rc=True, fp16=args.fp16, ablation=args.ablation)
     summary = {
         "test_cell": args.test_cell,
         "val_cell": val_cell,
         "train_cells": train_cells,
+        "ablation": args.ablation,
         "seed": args.seed,
         "best_epoch": best_epoch,
         "auroc": float(test_res["AUROC"]),

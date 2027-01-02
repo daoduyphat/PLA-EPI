@@ -292,6 +292,7 @@ def load_withincell_pla_epi(
         sampler=train_sampler,
         pin_memory=use_pin_memory,
         num_workers=num_workers,
+        persistent_workers=(num_workers > 0),
         drop_last=True,
     )
     val_loader = DataLoader(
@@ -300,6 +301,7 @@ def load_withincell_pla_epi(
         shuffle=False,
         pin_memory=use_pin_memory,
         num_workers=num_workers,
+        persistent_workers=(num_workers > 0),
     )
 
     test_loader: Optional[DataLoader] = None
@@ -315,6 +317,7 @@ def load_withincell_pla_epi(
             shuffle=False,
             pin_memory=use_pin_memory,
             num_workers=num_workers,
+            persistent_workers=(num_workers > 0),
         )
 
     return train_loader, val_loader, test_loader, train_sampler
@@ -363,6 +366,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num_workers", type=int, default=2, help="DataLoader num_workers (default: 2)")
     parser.add_argument("--seed", type=int, default=2026, help="Random seed (default: 2026)")
     parser.add_argument("--device", type=str, default="", help="Device override (cuda or cpu)")
+    parser.add_argument("--compile", action="store_true", help="Use torch.compile for faster GPU execution")
     return parser.parse_args()
 
 
@@ -373,6 +377,10 @@ def main() -> None:
 
     is_distributed, local_rank, global_rank, world_size, device = _init_distributed(args.device)
     is_main = (global_rank == 0)
+    if torch.cuda.is_available():
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
 
     if args.ablation == "no_dlora":
         args.unfreeze_epoch = -1
@@ -429,6 +437,8 @@ def main() -> None:
     if is_distributed:
         model = DDP(model, device_ids=[local_rank], output_device=local_rank, find_unused_parameters=False)
         raw_model = model.module
+    elif args.compile and hasattr(torch, "compile"):
+        model = torch.compile(raw_model)
 
     ema = ModelEMA(raw_model, decay=0.999, device=device)
 
@@ -524,6 +534,9 @@ def main() -> None:
                     }
                 )
             scheduler = _build_dec5_2_unfreeze_scheduler(optimizer, args.epochs, epoch)
+            if (not is_distributed) and args.compile and hasattr(torch, "compile"):
+                torch._dynamo.reset()
+                model = torch.compile(raw_model)
 
         train_loss = 0.0
         num_steps = len(train_loader)
